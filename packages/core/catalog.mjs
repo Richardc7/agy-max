@@ -136,10 +136,8 @@ export const MODULE_CATALOG = Object.freeze([
       'zh-TW': '常駐桌面的像素小狗，支援隨時對話、查看已連線視窗的任務進度並及時提醒。',
       en: 'A pixel puppy on your desktop for quick chat, tracking connected windows, and timely task alerts.'
     }),
-    settingsKeys: Object.freeze([
-      'petBotEnabled', 'petVisible', 'petScale', 'petWorkspaceDir', 'petModel',
-      'petNotifyMode', 'petQuietFrom', 'petQuietTo', 'petMaxProactivePerDay', 'petAllowAllOps'
-    ])
+    // Defines its own settings (PLUGIN_SETTINGS in its settings.mjs).
+    settingsKeys: Object.freeze([])
   }),
   Object.freeze({
     id: 'proxy',

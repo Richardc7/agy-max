@@ -737,7 +737,8 @@ export async function registerModule(bus) {
   bus.onUnload('optics', () => { globalThis.__agyTestOpticsUnloads = (globalThis.__agyTestOpticsUnloads || 0) + 1; });
 }
 export async function uninstallModule() { globalThis.__agyTestOpticsUninstallSaw = globalThis.__agyTestOpticsUnloads || 0; }`;
-  const gh = { release: release(signer, [{ id: 'optics', version: '2.0.0', bytes: pluginBundle(signer, 'optics', '2.0.0', { 'service.mjs': service('2.0.0') }) }]) };
+  const settingsFile = { 'settings.mjs': 'export const PLUGIN_SETTINGS = { defaults: { opticsTestKnob: true } };' };
+  const gh = { release: release(signer, [{ id: 'optics', version: '2.0.0', bytes: pluginBundle(signer, 'optics', '2.0.0', { 'service.mjs': service('2.0.0'), ...settingsFile }, { manifest: { settingsSchema: './settings.mjs' } }) }]) };
   const { fetcher } = fakeGithub(gh);
   let stop;
   const registry = createModuleRegistry({
@@ -785,6 +786,7 @@ export async function uninstallModule() { globalThis.__agyTestOpticsUninstallSaw
     await rpc(1, 'optics.version');
     assert.equal(replies.get(1).version, '2.0.0');
     assert.equal(registry.moduleDir('optics'), goodDir);
+    assert.equal(createSettingsStore(root).get().opticsTestKnob, true, 'the loaded plugin brought its own setting');
 
     globalThis.__agyTestOpticsUnloads = 0;
     await rpc(2, 'modules.uninstall', { id: 'optics' });
@@ -793,6 +795,7 @@ export async function uninstallModule() { globalThis.__agyTestOpticsUninstallSaw
     assert.equal(existsSync(join(root, 'modules', 'optics')), false);
     await rpc(3, 'optics.version');
     assert.match(replies.get(3).error, /不支持/);
+    assert.equal(Object.hasOwn(createSettingsStore(root).get(), 'opticsTestKnob'), false, 'and took it away on uninstall');
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;
