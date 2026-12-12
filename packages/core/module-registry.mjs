@@ -213,7 +213,7 @@ export function createModuleRegistry({
   dataDir = join(resolve(home), '.gemini', 'antigravity', 'plugin_data', 'agy-max'),
   settingsStore = null,
   defaultSettings = {},
-  version = '1.5.1',
+  version = '1.5.2',
   pluginsUrl = '',
   fetcher = globalThis.fetch,
   syncIntegrations = false,
@@ -933,6 +933,7 @@ export function createModuleRegistry({
     if (purgeData) {
       const keepFiles = credentialFailures.length ? CREDENTIAL_INDEX_FILES[id] || [] : [];
       rmSync(modDataDir, { recursive: true, force: true });
+      if (Array.isArray(moduleJson.settingsKeys)) settingsStore?.remove?.(moduleJson.settingsKeys);
       if (settingsStore?.set && meta?.settingsKeys?.length) {
         const resetPatch = {};
         for (const key of meta.settingsKeys) {

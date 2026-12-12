@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="72" height="72" alt="Antigravity Max Logo" />
   <h1>Antigravity Max (<code>agy-max</code>)</h1>
   <p><strong>All-in-one flagship native workbench for Antigravity 2.0 — fully adapted for the latest Antigravity (2.35.1+)</strong></p>
-  <p>Lightweight core + separate plugin repository (10 plugins, install only what you use) / Optional managed <code>agy-fast</code> accelerator / Native Side Panel File Tree / Codex-style workflow suite &amp; PowerSlider / Dual-ring quota &amp; 53-week dashboard / Multilingual UI / Optional: curated &amp; custom HD wallpaper themes and no-TUN proxy</p>
+  <p>Lightweight core + separate plugin repository (11 plugins, install only what you use) / Optional managed <code>agy-fast</code> accelerator / Native Side Panel File Tree / Codex-style workflow suite &amp; PowerSlider / Dual-ring quota &amp; 53-week dashboard / Multilingual UI / Optional: curated &amp; custom HD wallpaper themes and no-TUN proxy</p>
   <!-- plugin-badges:start -->
   <p>
     <a href="https://github.com/wangbingnan136/agy-max/releases"><img src="https://img.shields.io/github/v/release/wangbingnan136/agy-max?label=Release&color=4f46e5" height="20" alt="Release" /></a>
@@ -28,7 +28,7 @@
   </p>
 </div>
 
-v1.5.1 adds support for the latest Antigravity **2.40.0**: 2.40 moved the local window from https to http, so v1.5.0 could not find the window and failed to start (#140). This release fixes that and checks native components and UI hooks against the official 2.39.0 and 2.40.0 builds. It also adds the optional Live Burn Meter module (thanks @ZhuAndiliba), fixes Omni built-in previews being blocked on 2.40, keeps stats, exports and search on the current branch after edits or rollbacks, and hardens cold-start reopen and install/update locks. [Full v1.5.1 release notes](docs/releases/v1.5.1.md#english)
+v1.5.2 splits the core from the feature plugins: the core update package drops from 13.15 MB to 3.39 MB, and plugins are now signed and released from [agy-max-plugins](https://github.com/wangbingnan136/agy-max-plugins), downloaded on demand, updated on their own and rolled back if a new version fails to start. Uninstall stops a plugin before deleting it, failed cleanup can be retried, and a new optional Desktop Pet plugin arrives. After upgrading, your installed plugins switch to the new versions in the background. [Full v1.5.2 release notes](docs/releases/v1.5.2.md#english)
 
 Colab SSH hosts: use Colab as a temporary SSH GPU host with its workspace, checkpoints and results persisted on Google Drive. Shutdown is manual by default. [Setup and runtime recovery guide (Chinese)](docs/colab-workspace.md).
 
@@ -92,8 +92,9 @@ Six modules are installed by default. The two optional modules are Themes and St
 
 ### Core
 
-- **Lightweight core + separate plugin repository (10 plugins)**: The core package no longer carries any plugin; plugins live in [agy-max-plugins](https://github.com/wangbingnan136/agy-max-plugins) and are released on their own. A fresh install has only the core; the Modules tab installs the recommended set (Telemetry, Chat Flow, Workspace Navigation, Localization, Memory Guard) in one click or plugins one by one. Each package's release signature is verified before install, each version runs from its own directory, and a version that fails to start rolls back. Offline, import a single plugin package or the full offline collection. Uninstalling stops the plugin before deleting its files and either keeps its settings (restored on reinstall) or purges them; unfinished cleanup is shown as pending and can be retried. After upgrading the core, installed plugins are switched to versions built for it automatically. Developer directories load only when mounted explicitly.
+- **Lightweight core + separate plugin repository (11 plugins)**: The core package no longer carries any plugin; plugins live in [agy-max-plugins](https://github.com/wangbingnan136/agy-max-plugins) and are released on their own. A fresh install has only the core; the Modules tab installs the recommended set (Telemetry, Chat Flow, Workspace Navigation, Localization, Memory Guard) in one click or plugins one by one. Each package's release signature is verified before install, each version runs from its own directory, and a version that fails to start rolls back. Offline, import a single plugin package or the full offline collection. Uninstalling stops the plugin before deleting its files and either keeps its settings (restored on reinstall) or purges them; unfinished cleanup is shown as pending and can be retried. After upgrading the core, installed plugins are switched to versions built for it automatically. Developer directories load only when mounted explicitly.
 - **Fully adapted for the latest Antigravity (`2.35.1+`, including the latest `2.40.0`)**: Seamlessly aligned with the newest client sidebar pinning internals, router transition lifecycle, and native `sidePanelV2` architecture with zero cold-start white-screen issues; includes Windows + WSL2 (NAT / Mirrored) compatibility support.
+- **Desktop Pet (optional plugin)**: A pixel puppy you can chat with anytime; it watches the progress of connected windows and alerts you outside the quiet hours you set. Its memory and notes stay in its own workspace and survive uninstalling the plugin.
 - **Managed `agy-fast` (optional plugin)**: Installing the Managed agy-fast plugin deploys and enables `agy-fast` (batched search, symbol outlines, atomic multi-file edits, concurrent checks, and startup snapshots); toggle it off anytime in Settings while keeping custom `*.local.md` rules. Uninstalling the plugin removes only the managed copy; your own `agy-fast` install is left alone.
 - **One-click in-app updates**: Check for updates, read the release notes, and auto-update from `Settings -> Updates` (falling back to the Releases Atom feed when the GitHub API rate-limits); packages are SHA-256 verified and roll back automatically if startup fails.
 
@@ -189,6 +190,15 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.5.2
+
+- **Core and plugins split** The core update package drops from 13.15 MB to 3.39 MB with no module sources, offline copies or bundled agy-fast. Plugins are signed and released from [agy-max-plugins](https://github.com/wangbingnan136/agy-max-plugins); signatures, digests and the plugin API version are checked before install, and only versions built for your core are offered. A fresh install has only the core and installs the recommended set in one click; offline, import a package or the offline collection. The v1.4.5 – v1.5.1 updaters all validate this release, and installed plugins switch over in the background after the upgrade.
+- **Cleaner install and uninstall** Each plugin version runs from its own directory and rolls back if it fails to load; uninstall stops a plugin before deleting it, failed cleanup is shown as pending and can be retried, purge keeps data another plugin still uses, and saving settings keeps keys the core does not know.
+- **New optional Desktop Pet plugin** A pixel puppy to chat with that watches connected windows and alerts you outside quiet hours; its memory and notes stay in its own workspace after a normal uninstall.
+- **Other** Managed agy-fast is a separate plugin instead of coming with navigation, and SSH hosts receive this desktop's signed plugin packages.
+
+[Full v1.5.2 release notes](docs/releases/v1.5.2.md#english)
 
 ### v1.5.1
 
