@@ -6,7 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import { compareVersions } from '../../lib/updates.mjs';
 import {
   ALL_MODULE_IDS,
-  CORE_API_VERSION,
+  pluginApiSupported,
   DEFAULT_MODULE_IDS,
   MODULE_BY_ID,
   MODULE_CATALOG,
@@ -551,9 +551,13 @@ export function createModuleRegistry({
   // ---------- trusted sources ----------
 
   function catalogEntry(catalog, id) {
-    const entry = catalog?.plugins?.find(p => p?.id === id && p.coreApi === CORE_API_VERSION);
-    if (!entry || !ASSET_RE.test(entry.asset || '') || !/^[a-f0-9]{64}$/.test(entry.sha256 || '') || compareVersions(entry.version, entry.version) !== 0) return null;
-    return entry;
+    // A catalog may list several builds of one plugin for different core APIs; take the newest this core can run.
+    let best = null;
+    for (const entry of catalog?.plugins || []) {
+      if (entry?.id !== id || !pluginApiSupported(entry.coreApi) || !ASSET_RE.test(entry.asset || '') || !/^[a-f0-9]{64}$/.test(entry.sha256 || '') || compareVersions(entry.version, entry.version) !== 0) continue;
+      if (!best || compareVersions(entry.version, best.version) > 0) best = entry;
+    }
+    return best;
   }
 
   let catalogMemo = null;

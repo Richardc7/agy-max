@@ -4,6 +4,8 @@
   const tabs = new Map();
   const settingsGroups = new Map();
   const composerItems = new Map();
+  const conversationPanels = new Map();
+  const services = new Map();
   const controllers = new Map();
   const hooks = new Map();
   const listeners = new Set();
@@ -75,15 +77,31 @@
     return value;
   }
 
+  function registerService(moduleId, name, api) {
+    if (!moduleId || !name || !api || typeof api !== 'object') return () => {};
+    services.set(name, { moduleId, api });
+    return () => {
+      if (services.get(name)?.moduleId === moduleId) services.delete(name);
+    };
+  }
+
+  function getService(name) {
+    const entry = services.get(name);
+    return entry && activeSet.has(entry.moduleId) ? entry.api : null;
+  }
+
   function unload(moduleId) {
     let changed = false;
-    for (const map of [tabs, settingsGroups, composerItems, controllers]) {
+    for (const map of [tabs, settingsGroups, composerItems, conversationPanels, controllers]) {
       for (const [k, v] of map) {
         if (v.moduleId === moduleId) {
           map.delete(k);
           changed = true;
         }
       }
+    }
+    for (const [name, entry] of services) {
+      if (entry.moduleId === moduleId) services.delete(name);
     }
     for (const [slot, list] of hooks) {
       const kept = list.filter(e => e.moduleId !== moduleId);
@@ -128,6 +146,10 @@
     listSettingsGroups: () => listSlot(settingsGroups),
     registerComposerItem: (moduleId, spec) => registerSlot(composerItems, moduleId, spec),
     listComposerItems: () => listSlot(composerItems),
+    registerConversationPanel: (moduleId, spec) => registerSlot(conversationPanels, moduleId, spec),
+    listConversationPanels: () => listSlot(conversationPanels),
+    registerService,
+    getService,
     // A controller is a plugin's window-side object: { id, create(env) } returning { syncOptions?, renderSettingsSection?, dispose? }.
     registerController: (moduleId, spec) => registerSlot(controllers, moduleId, spec),
     listControllers: () => listSlot(controllers),

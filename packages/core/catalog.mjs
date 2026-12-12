@@ -1,10 +1,15 @@
 // Bumped when the public plugin API changes: plugin sources moved out of the core in API 2.
-export const CORE_API_VERSION = 2;
+export const CORE_API_VERSION = 3;
+// API 3 added the module-bus slots, services and host hooks; plugins written for API 2 still load unchanged.
+export const MIN_PLUGIN_API_VERSION = 2;
+export const pluginApiSupported = api => Number.isInteger(api) && api >= MIN_PLUGIN_API_VERSION && api <= CORE_API_VERSION;
 
 export const MODULE_CATALOG = Object.freeze([
   Object.freeze({
     id: 'telemetry',
     order: 10,
+    // Core API 3 no longer carries the telemetry UI; older telemetry builds relied on it.
+    minVersion: '2.2.0',
     defaultInstalled: true,
     category: 'core-pack',
     displayName: Object.freeze({ 'zh-CN': '统计与额度', 'zh-TW': '統計與額度', en: 'Telemetry & Quota' }),
@@ -188,9 +193,12 @@ export const OPTIONAL_MODULE_IDS = Object.freeze(MODULE_CATALOG.filter(entry => 
 // Checks module.json of an installed copy against this core: the plugin API generation and the optional core version range.
 export function pluginCompatibilityError(manifest, coreVersion) {
   if (!manifest || typeof manifest !== 'object') return '插件缺少 module.json';
-  if (manifest.coreApi !== CORE_API_VERSION) {
+  if (manifest.coreApi > CORE_API_VERSION) return `插件需要核心接口 ${manifest.coreApi}，当前核心只支持到 ${CORE_API_VERSION}，请先更新 Antigravity Max`;
+  if (!pluginApiSupported(manifest.coreApi)) {
     return `插件为旧版接口（${manifest.coreApi ?? 1}），需要更新到适配 Max 核心接口 ${CORE_API_VERSION} 的版本`;
   }
+  const minVersion = MODULE_BY_ID.get(manifest.id)?.minVersion;
+  if (minVersion && !coreRangeSatisfied(`>=${minVersion}`, manifest.version)) return `插件 ${manifest.id} ${manifest.version || ''} 过旧，当前核心需要 ${minVersion} 或更新的版本`;
   if (!coreRangeSatisfied(manifest.coreRange, coreVersion)) return `插件要求核心版本 ${manifest.coreRange}，当前核心为 ${coreVersion}，请先更新 Antigravity Max`;
   return '';
 }
