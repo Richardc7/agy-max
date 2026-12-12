@@ -33,10 +33,10 @@ export function pluginBundle(signer, id, version, files = {}, { coreApi = 2, man
 // A signed catalog plus its assets, the way the plugins repository publishes a release.
 export function release(signer, plugins, { tag = 'plugins-test', publishedAt = '2026-12-12T00:00:00.000Z', coreApi = 2 } = {}) {
   const assets = {};
-  const entries = plugins.map(({ id, version, bytes, recommended = false }) => {
+  const entries = plugins.map(({ id, version, bytes, recommended = false, coreApi: api = coreApi }) => {
     const asset = `agy-plugin-${id}-v${version}.bundle.gz`;
     assets[asset] = bytes;
-    return { id, version, coreApi, asset, sha256: sha256(bytes), bytes: bytes.length, recommended };
+    return { id, version, coreApi: api, asset, sha256: sha256(bytes), bytes: bytes.length, recommended };
   });
   const catalogBytes = Buffer.from(JSON.stringify({ format: 1, kind: 'agy-max-plugin-catalog', tag, publishedAt, plugins: entries }, null, 2));
   const signature = signer.sign(catalogBytes);

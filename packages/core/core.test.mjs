@@ -28,6 +28,10 @@ test('core catalog lists 10 plugins, 5 recommended, with settings keys the core 
   assert.equal(pluginCompatibilityError({ id: 'optics', coreApi: CORE_API_VERSION }, '1.5.1'), '');
   assert.match(pluginCompatibilityError({ id: 'optics', coreRange: '>=1.4.7' }, '1.5.1'), /旧版接口/);
   assert.match(pluginCompatibilityError({ id: 'optics', coreApi: CORE_API_VERSION, coreRange: '>=9.0.0' }, '1.5.1'), /要求核心版本/);
+  assert.equal(pluginCompatibilityError({ id: 'optics', coreApi: 2 }, '1.5.1'), '', 'API 2 plugins still load');
+  assert.match(pluginCompatibilityError({ id: 'telemetry', version: '2.0.0', coreApi: 2 }, '1.5.1'), /过旧/);
+  assert.equal(pluginCompatibilityError({ id: 'telemetry', version: '2.2.0', coreApi: 3 }, '1.5.1'), '');
+  assert.match(pluginCompatibilityError({ id: 'optics', coreApi: CORE_API_VERSION + 1 }, '1.5.1'), /请先更新 Antigravity Max/);
 });
 
 test('HookBus runs prioritized pipelines and unloads a single module without disturbing sibling modules', async () => {

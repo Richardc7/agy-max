@@ -136,14 +136,31 @@ test('untrusted or incompatible packages are rejected before anything is written
   }
 });
 
+test('a catalog can carry builds for several core APIs; this core installs the newest one it supports', async () => {
+  const s = makeSandbox();
+  try {
+    const build = (version, coreApi) => ({ id: 'telemetry', version, coreApi, bytes: pluginBundle(signer, 'telemetry', version, {}, { coreApi }) });
+    const gh = { release: release(signer, [build('2.0.0', 2), build('2.2.0', 3), build('9.0.0', 4)]) };
+    const { fetcher } = fakeGithub(gh);
+    const registry = makeRegistry(s, { fetcher });
+    assert.equal((await registry.installModule('telemetry')).version, '2.2.0');
+    gh.release = release(signer, [build('9.0.0', 4)], { publishedAt: '2026-12-14T00:00:00.000Z' });
+    await assert.rejects(registry.updateModule('telemetry'), /没有适配当前核心/);
+    await assert.rejects(registry.importOffline(build('9.1.0', 4).bytes), /请先更新 Antigravity Max/);
+    assert.equal(registry.listModules().find(m => m.id === 'telemetry').installedVersion, '2.2.0');
+  } finally {
+    s.clean();
+  }
+});
+
 test('uninstall stops the plugin before deleting it, keeps settings for reinstall, and purge spares data another plugin shares', async () => {
   const s = makeSandbox();
   try {
-    const telemetry = pluginBundle(signer, 'telemetry', '2.0.0', {}, { manifest: { dataFiles: ['account-timeline.json', 'quota-samples.json'] } });
+    const telemetry = pluginBundle(signer, 'telemetry', '2.2.0', {}, { coreApi: 3, manifest: { dataFiles: ['account-timeline.json', 'quota-samples.json'] } });
     const liveBurn = pluginBundle(signer, 'live-burn', '2.0.0', {}, { manifest: { sharedDataFiles: ['account-timeline.json'] } });
     const { fetcher } = fakeGithub({ release: release(signer, [
       { id: 'optics', version: '2.0.0', bytes: optics() },
-      { id: 'telemetry', version: '2.0.0', bytes: telemetry },
+      { id: 'telemetry', version: '2.2.0', coreApi: 3, bytes: telemetry },
       { id: 'live-burn', version: '2.0.0', bytes: liveBurn }
     ]) });
     const stops = [];
@@ -215,7 +232,9 @@ test('after a core upgrade, plugins from the previous core are fetched again and
     }
     writeFileSync(join(s.dataDir, 'modules-manifest.json'), JSON.stringify({ format: 1, installed: ['telemetry', 'workspace-nav'], explicitlyUninstalled: ['optics'] }));
     writeFileSync(join(s.dataDir, 'agy-fast-managed.json'), JSON.stringify({ managedBy: 'agy-max', version: '0.3.5' }));
-    const gh = { offline: true, release: release(signer, ['telemetry', 'workspace-nav', 'agy-fast', 'optics'].map(id => ({ id, version: '2.0.0', bytes: pluginBundle(signer, id, '2.0.0', {}) }))) };
+    // telemetry needs a 2.2.0+ build on this core; the others are fine at 2.0.0.
+    const build = id => id === 'telemetry' ? { id, version: '2.2.0', coreApi: 3, bytes: pluginBundle(signer, id, '2.2.0', {}, { coreApi: 3 }) } : { id, version: '2.0.0', bytes: pluginBundle(signer, id, '2.0.0', {}) };
+    const gh = { offline: true, release: release(signer, ['telemetry', 'workspace-nav', 'agy-fast', 'optics'].map(build)) };
     const { fetcher } = fakeGithub(gh);
     const registry = makeRegistry(s, { fetcher });
 
