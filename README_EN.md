@@ -28,7 +28,7 @@
   </p>
 </div>
 
-v1.5.2 splits the core from the feature plugins: the core update package drops from 13.15 MB to 3.39 MB, and plugins are now signed and released from [agy-max-plugins](https://github.com/wangbingnan136/agy-max-plugins), downloaded on demand, updated on their own and rolled back if a new version fails to start. Uninstall stops a plugin before deleting it, failed cleanup can be retried, and a new optional Desktop Pet plugin arrives. After upgrading, your installed plugins switch to the new versions in the background. [Full v1.5.2 release notes](docs/releases/v1.5.2.md#english)
+v1.5.3 moves the whole Telemetry & Quota UI and its window-side behavior from the core into the plugin: the core keeps only generic mount points and nothing you see changes. Plugin API 3 stays compatible with API 2, and after upgrading the Telemetry plugin switches to 2.2.0 in the background. [Full v1.5.3 release notes](docs/releases/v1.5.3.md#english)
 
 Colab SSH hosts: use Colab as a temporary SSH GPU host with its workspace, checkpoints and results persisted on Google Drive. Shutdown is manual by default. [Setup and runtime recovery guide (Chinese)](docs/colab-workspace.md).
 
@@ -190,6 +190,14 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.5.3
+
+- **Telemetry owns its UI** The dashboard, quota and pricing pages, telemetry settings, the composer context/cache/speed/quota/stall indicators, and keep-alive, auto-compact and error explanations moved from the core into the plugin; nothing you see changes, verified screen by screen in a live window.
+- **Plugin API 3 (compatible with 2)** Adds a conversation-panel slot, named services and host-event hooks; the plugin catalog can list one build per core API and the core installs the newest it can run.
+- **Upgrading** v1.4.5 to v1.5.2 update in-app; after reopening, Telemetry switches to 2.2.0 in the background, and v1.5.2 keeps Telemetry 2.0.0.
+
+[Full v1.5.3 release notes](docs/releases/v1.5.3.md#english)
 
 ### v1.5.2
 

@@ -42,7 +42,7 @@ export const SITE_CONTENT = {
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: "v1.5.2 把核心和功能插件拆开：核心更新包缩小约 74%，插件签名发布、按需下载、各自更新，卸载更干净；新增可选插件「桌面宠物」。",
+      lead: "v1.5.3 把「统计与额度」的全部界面搬进插件：核心只保留通用接入位置，界面和功能保持不变；插件接口升到 3 并兼容 2。",
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.5.2 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.5.2.md` },
+        { label: 'v1.5.3 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.5.3.md` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.5.2',
+          version: 'v1.5.3',
           tag: '最新',
+          title: '统计插件接管自己的界面，插件接口 3',
+          highlights: [
+            '概览看板、额度与价格页、统计设置、输入框下方的上下文/缓存/速度/额度/卡住提示，以及缓存保温、自动压缩、报错解释等行为都从核心搬进统计插件；界面和功能保持不变，已在真实窗口逐项截图核对。',
+            '插件接口升到 3 并兼容 2：新增对话面板插槽、按名字提供的服务和宿主事件钩子；插件目录可为不同核心接口各列一版，核心自动挑能运行的最新版。',
+            'v1.4.5 至 v1.5.2 可在应用内直接升级，重开后统计插件在后台自动换成 2.2.0；仍在用 v1.5.2 时统计 2.0.0 照常可装。'
+          ]
+        },
+        {
+          version: 'v1.5.2',
+          tag: '',
           title: '核心与插件拆仓，新增「桌面宠物」插件',
           highlights: [
             '核心更新包从 13.15 MB 降到 3.39 MB：插件改由 agy-max-plugins 单独签名发布，安装前校验签名、摘要和接口版本，只提示适配当前核心的版本；新装可一键安装推荐组合，断网可导入离线包。',
@@ -521,7 +531,7 @@ export const SITE_CONTENT = {
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: "v1.5.2 splits the core from the feature plugins: a core update about 74% smaller, signed plugins downloaded on demand and updated on their own, and cleaner uninstalls. Plus a new optional Desktop Pet plugin.",
+      lead: "v1.5.3 moves the whole Telemetry & Quota UI into its plugin: the core keeps only generic mount points and nothing you see changes. Plugin API 3 stays compatible with API 2.",
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -756,7 +766,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.5.2 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.5.2.md#english` },
+        { label: 'Full v1.5.3 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.5.3.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -767,8 +777,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.5.2',
+          version: 'v1.5.3',
           tag: 'Latest',
+          title: 'Telemetry owns its UI, plugin API 3',
+          highlights: [
+            'The dashboard, quota and pricing pages, telemetry settings, the composer context/cache/speed/quota/stall indicators, and keep-alive, auto-compact and error explanations moved from the core into the Telemetry plugin; nothing you see changes, verified screen by screen in a live window.',
+            'Plugin API 3 stays compatible with API 2: a conversation-panel slot, named services and host-event hooks; the plugin catalog can list one build per core API and the core installs the newest it can run.',
+            'v1.4.5 – v1.5.2 upgrade in-app and Telemetry switches to 2.2.0 in the background after reopening; v1.5.2 can still install Telemetry 2.0.0.'
+          ]
+        },
+        {
+          version: 'v1.5.2',
+          tag: '',
           title: 'Core and plugins split, plus the new Desktop Pet plugin',
           highlights: [
             'The core update package drops from 13.15 MB to 3.39 MB: plugins are signed and released from agy-max-plugins, checked for signature, digest and plugin API version before install, and only offered when built for your core; install the recommended set in one click or import an offline package.',
