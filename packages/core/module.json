@@ -1,6 +1,6 @@
 {
   "id": "core",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "coreApiVersion": 1,
   "displayName": {
     "zh-CN": "Antigravity Max 微内核底座",
