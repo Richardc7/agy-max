@@ -605,6 +605,7 @@ test('native-panels decouples Accounts & Quota tab and gitStatusPill from teleme
 
   let loadAccountsCalls = 0;
   const activeSet = new Set(['accounts', 'workspace-nav']);
+  let petSettingsRenders = 0;
   const panels = ctx.__agyPanels({
     adapter: { capabilities: () => ({ email: 'me@example.com' }) },
     t: s => { if (typeof s !== 'string') throw new TypeError('t() requires string'); return s.match(/^Your Plan:\s*(.+)$/) ? s : s; },
@@ -614,7 +615,18 @@ test('native-panels decouples Accounts & Quota tab and gitStatusPill from teleme
     hasModuleCenter: true,
     hasModule: id => activeSet.has(id),
     activeModuleCount: () => activeSet.size,
-    modules: () => [{ id: 'telemetry', active: activeSet.has('telemetry'), category: 'core-pack', displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '统计' }, bytes: 4096 }],
+    modules: () => [
+      { id: 'telemetry', active: activeSet.has('telemetry'), category: 'core-pack', displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '统计' }, bytes: 4096 },
+      ...['pet-bot', 'agy-fast'].map(id => ({ id, active: activeSet.has(id), category: 'optional-pack' })),
+    ],
+    hasPluginSettings: id => id === 'pet-bot',
+    renderPluginSettings: (id, { R, h: render }) => {
+      assert.equal(id, 'pet-bot');
+      petSettingsRenders++;
+      R.useState('pet-only');
+      R.useEffect(() => {});
+      return render('div', { 'data-testid': 'fixture-pet-settings' }, 'Pet settings');
+    },
     consumeRequestedTab: () => 'quota',
     loadModules: async () => {},
     loadAccounts: async () => { loadAccountsCalls++; },
@@ -733,6 +745,42 @@ test('native-panels decouples Accounts & Quota tab and gitStatusPill from teleme
   hookIdx = 0; effects.length = 0;
   const settingsClosedDrawer = expand(h(panels.Settings));
   assert.equal(findNodes(settingsClosedDrawer, n => n.props?.['data-testid'] === 'agy-module-drawer').length, 0);
+
+  hookIdx = 0; stateSlots = []; effects.length = 0;
+  // A plugin Hook must run in its own component, both in the drawer and in search.
+  activeSet.add('pet-bot');
+  activeSet.add('agy-fast');
+  hookIdx = 0; stateSlots = []; effects.length = 0;
+  const menu = expand(h(panels.Settings));
+  const openById = (tree, id) => findNodes(tree, n => n.props?.['data-testid'] === 'agy-module-configure-' + id)[0];
+  assert.equal(openById(menu, 'agy-fast'), undefined, 'providers with no settings must not open an empty drawer');
+  openById(menu, 'pet-bot').props.onClick({ stopPropagation() {} });
+  hookIdx = 0;
+  const directDrawer = panels.Settings();
+  assert.equal(petSettingsRenders, 0, 'rendering Settings cannot execute pet Hooks');
+  const petGroup = tree => findNodes(tree, n => n.props?.key === JSON.stringify(['pet-bot', 'main']))[0];
+  const drawerGroup = petGroup(directDrawer);
+  assert.equal(typeof drawerGroup?.type, 'function');
+  assert.equal(expand(drawerGroup).props['data-testid'], 'fixture-pet-settings');
+  hookIdx = 0;
+  const opened = expand(h(panels.Settings));
+  openById(opened, 'telemetry').props.onClick({ stopPropagation() {} });
+  hookIdx = 0;
+  const switched = panels.Settings();
+  assert.equal(petGroup(switched), undefined);
+  const telemetryDrawer = findNodes(switched, n => n.props?.['data-testid'] === 'agy-module-drawer')[0];
+  assert.equal(telemetryDrawer?.props['data-module-id'], 'telemetry');
+  assert.ok(findNodes(telemetryDrawer, n => n.type === drawerGroup.type && /^\["telemetry",/.test(n.props?.key)).length > 0);
+  hookIdx = 0;
+  const afterSwitch = expand(h(panels.Settings));
+  findNodes(afterSwitch, n => n.props?.['data-testid'] === 'agy-module-drawer-close')[0].props.onClick();
+  findNodes(afterSwitch, n => n.props?.['data-testid'] === 'agy-settings-search')[0].props.onChange({ target: { value: 'pet' } });
+  hookIdx = 0;
+  const beforeSearch = petSettingsRenders;
+  const directSearch = panels.Settings();
+  assert.equal(petSettingsRenders, beforeSearch, 'search must not execute pet Hooks in Settings');
+  assert.equal(petGroup(directSearch)?.type, drawerGroup.type);
+  assert.equal(expand(petGroup(directSearch)).props['data-testid'], 'fixture-pet-settings');
 
   hookIdx = 0; stateSlots = []; effects.length = 0;
   const inRangeDash = {
