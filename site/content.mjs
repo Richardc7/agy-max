@@ -42,7 +42,7 @@ export const SITE_CONTENT = {
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: "v1.5.1 已适配 Antigravity 最新版 2.40.0，升级客户端后插件照常启动，Omni 内置预览也能正常打开。新增可选模块「更牛逼的消耗量」，概览页的 Token、费用和请求数会随回复实时滚动。",
+      lead: "v1.5.2 把核心和功能插件拆开：核心更新包缩小约 74%，插件签名发布、按需下载、各自更新，卸载更干净；新增可选插件「桌面宠物」。",
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.5.1 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.5.1.md` },
+        { label: 'v1.5.2 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.5.2.md` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,19 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.5.1',
+          version: 'v1.5.2',
           tag: '最新',
+          title: '核心与插件拆仓，新增「桌面宠物」插件',
+          highlights: [
+            '核心更新包从 13.15 MB 降到 3.39 MB：插件改由 agy-max-plugins 单独签名发布，安装前校验签名、摘要和接口版本，只提示适配当前核心的版本；新装可一键安装推荐组合，断网可导入离线包。',
+            '每个插件版本装进自己的目录，加载失败自动回退；卸载先停后删，清理失败标为「待清理」并可重试；彻底清除保留其他插件仍在用的数据，保存设置时不再丢掉核心不认识的设置项。',
+            '新增可选插件「桌面宠物」：像素小狗可随时对话、关注已连接窗口的任务进度并在免打扰时段之外提醒，记忆和笔记留在自己的工作区。',
+            'v1.4.5 至 v1.5.1 可在应用内直接升级，已装插件在后台自动换成新版；agy-fast 托管版独立成插件，SSH 远端会收到本机已装插件的签名包。'
+          ]
+        },
+        {
+          version: 'v1.5.1',
+          tag: '',
           title: '适配 Antigravity 最新版 2.40.0，新增「更牛逼的消耗量」模块',
           highlights: [
             '适配 Antigravity 2.40.0：2.40 把本机窗口从 https 换成了 http，1.5.0 认不出窗口、插件无法启动（#140）；本版同时识别 http 与 https 本机窗口，Omni 内置预览也一并适配。已用 2.39.0 与 2.40.0 官方安装包逐项对比原生组件绑定和插件用到的 102 个界面标识，2.40 上一个没少。',
@@ -510,7 +521,7 @@ export const SITE_CONTENT = {
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: "v1.5.1 supports the latest Antigravity 2.40.0: Max starts as usual after you update the client, and Omni built-in previews open again. The new optional Live Burn Meter module rolls tokens, cost and requests on the Overview page in real time as replies stream.",
+      lead: "v1.5.2 splits the core from the feature plugins: a core update about 74% smaller, signed plugins downloaded on demand and updated on their own, and cleaner uninstalls. Plus a new optional Desktop Pet plugin.",
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -745,7 +756,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.5.1 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.5.1.md#english` },
+        { label: 'Full v1.5.2 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.5.2.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -756,8 +767,19 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.5.1',
+          version: 'v1.5.2',
           tag: 'Latest',
+          title: 'Core and plugins split, plus the new Desktop Pet plugin',
+          highlights: [
+            'The core update package drops from 13.15 MB to 3.39 MB: plugins are signed and released from agy-max-plugins, checked for signature, digest and plugin API version before install, and only offered when built for your core; install the recommended set in one click or import an offline package.',
+            'Each plugin version runs from its own directory and rolls back if it fails to load; uninstall stops before it deletes, failed cleanup can be retried, purge keeps data another plugin still uses, and saving settings no longer drops keys the core does not know.',
+            'New optional Desktop Pet plugin: a pixel puppy to chat with that watches connected windows and alerts you outside quiet hours, keeping its memory and notes in its own workspace.',
+            'v1.4.5 – v1.5.1 upgrade in-app and installed plugins switch over in the background; Managed agy-fast is a separate plugin, and SSH hosts receive this desktop\'s signed plugin packages.'
+          ]
+        },
+        {
+          version: 'v1.5.1',
+          tag: '',
           title: 'Support for the latest Antigravity 2.40.0 and the new Live Burn Meter module',
           highlights: [
             'Antigravity 2.40.0 support: 2.40 serves the local window over http instead of https, so v1.5.0 could not find it and failed to start (#140). Max now recognizes both, and Omni built-in previews follow suit. Native component bindings and all 102 UI test IDs Max relies on were checked against the official 2.39.0 and 2.40.0 builds; none were lost in 2.40.',
