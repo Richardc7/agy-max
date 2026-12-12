@@ -126,6 +126,20 @@ export const MODULE_CATALOG = Object.freeze([
     settingsKeys: Object.freeze(['liveBurnEnabled', 'liveBurnMode', 'liveBurnMicroDecimals', 'liveBurnBackgroundSync'])
   }),
   Object.freeze({
+    id: 'pet-bot',
+    order: 58,
+    defaultInstalled: false,
+    category: 'optional-pack',
+    displayName: Object.freeze({ 'zh-CN': '桌面宠物', 'zh-TW': '桌面寵物', en: 'Desktop Pet' }),
+    description: Object.freeze({
+      'zh-CN': '常驻桌面的像素小狗，支持随时对话、查看已连接窗口的任务进度并及时提醒。',
+      'zh-TW': '常駐桌面的像素小狗，支援隨時對話、查看已連線視窗的任務進度並及時提醒。',
+      en: 'A pixel puppy on your desktop for quick chat, tracking connected windows, and timely task alerts.'
+    }),
+    // Defines its own settings (PLUGIN_SETTINGS in its settings.mjs).
+    settingsKeys: Object.freeze([])
+  }),
+  Object.freeze({
     id: 'proxy',
     order: 70,
     defaultInstalled: false,

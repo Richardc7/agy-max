@@ -8,10 +8,10 @@ import { DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { PUBLIC_CORE_MODULES } from './plugin-resolver.mjs';
 import { TRUSTED_PLUGIN_KEYS, bundleSigningPayload, verifySignature } from './plugin-trust.mjs';
 
-test('core catalog lists 10 plugins, 5 recommended, with settings keys the core knows and no overlap', () => {
-  assert.equal(ALL_MODULE_IDS.length, 10);
+test('core catalog lists 11 plugins, 5 recommended, with settings keys the core knows and no overlap', () => {
+  assert.equal(ALL_MODULE_IDS.length, 11);
   assert.deepEqual(DEFAULT_MODULE_IDS, ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']);
-  assert.deepEqual(OPTIONAL_MODULE_IDS, ['optics', 'live-burn', 'proxy', 'ssh-remote', 'agy-fast']);
+  assert.deepEqual(OPTIONAL_MODULE_IDS, ['optics', 'live-burn', 'pet-bot', 'proxy', 'ssh-remote', 'agy-fast']);
   const seenKeys = new Set();
   for (const meta of MODULE_CATALOG) {
     for (const k of meta.settingsKeys) {
@@ -141,6 +141,22 @@ test('the window bus releases a plugin\'s tracked resources and keeps failed one
   assert.equal(bus.unload('optics').ok, true);
   assert.deepEqual(calls, ['listener', 'style', 'listener']);
   assert.equal(bus.isInstalled('optics'), false);
+});
+
+test('window controllers are listed only while their plugin is active and go away when it unloads', () => {
+  const ctx = vm.createContext({ console, globalThis: {} });
+  ctx.globalThis = ctx;
+  ctx.__agyInstalledModules = ['pet-bot'];
+  vm.runInContext(readFileSync(new URL('./client-bus.js', import.meta.url), 'utf8'), ctx);
+  const bus = ctx.__agyModuleBus;
+  const create = () => ({});
+  bus.registerController('pet-bot', { id: 'main', create });
+  bus.registerController('optics', { id: 'main', create });
+  assert.deepEqual([...bus.listControllers()].map(c => c.moduleId), ['pet-bot']);
+  assert.equal(bus.listControllers()[0].create, create);
+  bus.unload('pet-bot');
+  bus.setActiveIds(['pet-bot']);
+  assert.equal(bus.listControllers().length, 0, 'a reload has to register again');
 });
 
 test('the plugin API exposes only core files that exist, and the release key verifies only its own signatures', async () => {

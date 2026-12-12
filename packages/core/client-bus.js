@@ -4,6 +4,7 @@
   const tabs = new Map();
   const settingsGroups = new Map();
   const composerItems = new Map();
+  const controllers = new Map();
   const hooks = new Map();
   const listeners = new Set();
   // Per-plugin disposers in this window. A disposer that throws stays here so the next unload retries it.
@@ -76,7 +77,7 @@
 
   function unload(moduleId) {
     let changed = false;
-    for (const map of [tabs, settingsGroups, composerItems]) {
+    for (const map of [tabs, settingsGroups, composerItems, controllers]) {
       for (const [k, v] of map) {
         if (v.moduleId === moduleId) {
           map.delete(k);
@@ -127,6 +128,9 @@
     listSettingsGroups: () => listSlot(settingsGroups),
     registerComposerItem: (moduleId, spec) => registerSlot(composerItems, moduleId, spec),
     listComposerItems: () => listSlot(composerItems),
+    // A controller is a plugin's window-side object: { id, create(env) } returning { syncOptions?, renderSettingsSection?, dispose? }.
+    registerController: (moduleId, spec) => registerSlot(controllers, moduleId, spec),
+    listControllers: () => listSlot(controllers),
     track,
     pendingCleanups: () => Object.fromEntries([...disposers].filter(([, list]) => list.some(r => r.error)).map(([id, list]) => [id, list.map(r => ({ error: r.error }))])),
     onHook,

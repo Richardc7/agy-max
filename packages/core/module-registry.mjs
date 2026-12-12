@@ -929,6 +929,7 @@ export function createModuleRegistry({
     if (purgeData) {
       const keepFiles = credentialFailures.length ? CREDENTIAL_INDEX_FILES[id] || [] : [];
       rmSync(modDataDir, { recursive: true, force: true });
+      if (Array.isArray(moduleJson.settingsKeys)) settingsStore?.remove?.(moduleJson.settingsKeys);
       if (settingsStore?.set && meta?.settingsKeys?.length) {
         const resetPatch = {};
         for (const key of meta.settingsKeys) {
