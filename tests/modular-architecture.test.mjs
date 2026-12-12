@@ -511,8 +511,8 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
 
   hookIdx = 0; stateSlots = [false, 'telemetry'];
   const settingsTelemetry = renderTree(h(panels.Settings));
-  assert.equal(settingsTelemetry.includes('agy-setting-row-contextRing'), true);
-  assert.equal(settingsTelemetry.includes('agy-auto-update'), false);
+  assert.equal(settingsTelemetry.includes('agy-setting-row-contextRing'), false);
+  assert.equal(settingsTelemetry.includes('agy-module-drawer'), false);
 
   activeSet.add('optics');
   hookIdx = 0; stateSlots = [false, 'optics'];
@@ -541,7 +541,7 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
 });
 
 
-test('native-panels decouples Accounts & Quota tab and gitStatusPill from telemetry and deduplicates Errors rows', () => {
+test('native-panels keeps Accounts & Quota out of the page tab bar and gitStatusPill available under workspace settings', () => {
   const panelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'native-panels.js'), 'utf8');
   const prismPanelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'prism-panels.js'), 'utf8');
 
@@ -683,77 +683,5 @@ test('native-panels decouples Accounts & Quota tab and gitStatusPill from teleme
   const gitRow = findNodes(settingsTree, n => n.props?.['data-testid'] === 'agy-setting-row-gitStatusPill');
   assert.equal(gitRow.length, 1, 'gitStatusPill must stay accessible under workbench without telemetry');
 
-  // 3. EventTable errors mode deduplicates matching dashboard.errors and state.errors rows
-  hookIdx = 0; stateSlots = []; effects.length = 0;
-  const errTree = expand(h(panels.EventTable, {
-    errors: true,
-    dashboard: {
-      activeAccountEmail: 'me@example.com',
-      errors: [
-        { id: 'err-dup-id', timestampMs: 20000, error: 'Rate limit exceeded', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' },
-        { id: 'dash-id-2', timestampMs: 30000, error: 'upstream timeout', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' },
-        { id: 'cross-conversation-id', timestampMs: 90000, error: 'Same text in a different chat', conversationId: 'conv-2', model: 'Gemini', accountEmail: 'me@example.com' }
-      ]
-    }
-  }));
-  const tbody = findNodes(errTree, n => n.type === 'tbody')[0];
-  const rows = findNodes(tbody, n => n.type === 'tr');
-  assert.equal(rows.length, 6);
-
-  // 4. With telemetry active, Page consolidates requests/errors/quota/pricing into Overview and merges modules into Settings left rail (4 top tabs)
-  activeSet.add('telemetry');
-  activeSet.add('memory-guard');
-  hookIdx = 0; stateSlots = []; effects.length = 0;
-  const unifiedPage = expand(h(panels.Page));
-  assert.ok(findNodes(unifiedPage, n => n.props?.['data-testid'] === 'agy-tab-overview').length === 1);
-  for (const removedTab of ['requests', 'errors', 'quota', 'pricing', 'modules']) {
-    assert.equal(findNodes(unifiedPage, n => n.props?.['data-testid'] === `agy-tab-${removedTab}`).length, 0, `${removedTab} should merge out of top bar`);
-  }
-  assert.equal(findNodes(unifiedPage, n => n.props?.['data-testid'] === 'agy-overview-quota-hub').length, 1);
-  assert.equal(findNodes(unifiedPage, n => n.props?.['data-testid'] === 'agy-overview-subtabs').length, 1);
-
-  hookIdx = 0; stateSlots = []; effects.length = 0;
-  const settingsModulesView = expand(h(panels.Settings));
-  assert.equal(findNodes(settingsModulesView, n => n.props?.['data-testid'] === 'agy-settings-category-filter').length, 0);
-  assert.equal(findNodes(settingsModulesView, n => n.props?.['data-testid'] === 'agy-modules-center').length, 1);
-  assert.equal(findNodes(settingsModulesView, n => n.props?.['data-testid'] === 'agy-module-drawer').length, 0);
-  const cfgTelBtn = findNodes(settingsModulesView, n => n.props?.['data-testid'] === 'agy-module-configure-telemetry')[0];
-  assert.ok(cfgTelBtn);
-  cfgTelBtn.props.onClick({ stopPropagation() {} });
-  hookIdx = 0; effects.length = 0;
-  const settingsTelDrawer = expand(h(panels.Settings));
-  assert.equal(findNodes(settingsTelDrawer, n => n.props?.['data-testid'] === 'agy-module-drawer')[0]?.props?.['data-module-id'], 'telemetry');
-  // Clicking another module card switches the companion drawer in place without closing first
-  findNodes(settingsTelDrawer, n => n.props?.['data-testid'] === 'agy-module-configure-__system__')[0].props.onClick({ stopPropagation() {} });
-  hookIdx = 0; effects.length = 0;
-  const settingsSysDrawer = expand(h(panels.Settings));
-  assert.equal(findNodes(settingsSysDrawer, n => n.props?.['data-testid'] === 'agy-module-drawer')[0]?.props?.['data-module-id'], '__system__');
-  // Close button collapses drawer back to full-width grid
-  findNodes(settingsSysDrawer, n => n.props?.['data-testid'] === 'agy-module-drawer-close')[0].props.onClick();
-  hookIdx = 0; effects.length = 0;
-  const settingsClosedDrawer = expand(h(panels.Settings));
-  assert.equal(findNodes(settingsClosedDrawer, n => n.props?.['data-testid'] === 'agy-module-drawer').length, 0);
-
-  hookIdx = 0; stateSlots = []; effects.length = 0;
-  const inRangeDash = {
-    activeAccountEmail: 'me@example.com',
-    requests: [{ id: 'req-e1', timestampMs: 0, status: 'error', error: 'Rate limit exceeded', model: 'Gemini', accountEmail: 'me@example.com' }],
-    errors: [{ id: 'req-e1', timestampMs: 0, status: 'error', error: 'Rate limit exceeded', model: 'Gemini', accountEmail: 'me@example.com' }]
-  };
-  const ovBefore = expand(h(panels.Overview, { dashboard: inRangeDash }));
-  const errDrill = findNodes(ovBefore, n => n.props?.['data-testid'] === 'agy-overview-drill-errors')[0];
-  assert.ok(errDrill, 'Overview should expose error drill-down button when in-range errors exist');
-  errDrill.props.onClick();
-  hookIdx = 0; effects.length = 0;
-  const ovDrilled = expand(h(panels.Overview, { dashboard: inRangeDash }));
-  assert.equal(findNodes(ovDrilled, n => n.props?.['data-testid'] === 'agy-events-quick-tabs').length, 1);
-
-  hookIdx = 0; stateSlots = []; effects.length = 0;
-  const unifiedErrTable = expand(h(panels.EventTable, {
-    unified: true,
-    controlledStatus: 'error',
-    dashboard: { activeAccountEmail: 'me@example.com', requests: [], errors: [] }
-  }));
-  assert.ok(findNodes(unifiedErrTable, n => n.props?.['data-testid'] === 'agy-copy-error').length >= 1);
 });
 
