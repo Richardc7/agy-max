@@ -1,37 +1,35 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHookBus } from './hook-bus.mjs';
-import { ALL_MODULE_IDS, CORE_API_VERSION, DEFAULT_MODULE_IDS, MODULE_CATALOG, OPTIONAL_MODULE_IDS, coreRangeSatisfied, detectLegacyUsedOptionalModules, pluginCompatibilityError } from './catalog.mjs';
+import { CORE_API_VERSION, coreRangeSatisfied, detectLegacyUsedOptionalModules, isValidModuleId, moduleMeta, pluginCompatibilityError } from './catalog.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { PUBLIC_CORE_MODULES } from './plugin-resolver.mjs';
 import { TRUSTED_PLUGIN_KEYS, bundleSigningPayload, verifySignature } from './plugin-trust.mjs';
 
-test('core catalog lists 11 plugins, 5 recommended, with settings keys the core knows and no overlap', () => {
-  assert.equal(ALL_MODULE_IDS.length, 11);
-  assert.deepEqual(DEFAULT_MODULE_IDS, ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']);
-  assert.deepEqual(OPTIONAL_MODULE_IDS, ['optics', 'live-burn', 'pet-bot', 'proxy', 'ssh-remote', 'agy-fast']);
-  const seenKeys = new Set();
-  for (const meta of MODULE_CATALOG) {
-    for (const k of meta.settingsKeys) {
-      assert.equal(seenKeys.has(k), false, `Duplicate settingsKey across modules: ${k}`);
-      assert.ok(Object.hasOwn(DEFAULT_SETTINGS, k), `${meta.id}.${k} has a core default`);
-      seenKeys.add(k);
-    }
-  }
-  assert.deepEqual(detectLegacyUsedOptionalModules({}), []);
-  assert.deepEqual(
-    detectLegacyUsedOptionalModules({ themePalette: 'obsidian', proxyEnabled: true }, { hasSavedAccounts: true, hasSavedSsh: true }).sort(),
-    ['optics', 'proxy', 'ssh-remote']
-  );
+test('the core names no plugin: ids are generic, metadata comes from the plugin, old plugin APIs need an update', () => {
+  for (const id of ['telemetry', 'my-new-plugin', 'a', 'x1-y2']) assert.equal(isValidModuleId(id), true, id);
+  for (const id of ['', 'A', '-a', 'a-', '../x', 'a/b', 'a_b', 'agy-max-core', 'x'.repeat(65), null]) assert.equal(isValidModuleId(id), false, String(id));
+  const meta = moduleMeta('hello', { displayName: { en: 'Hello', 'zh-CN': '你好' }, category: 'core-pack', order: 7, defaultInstalled: true, settingsKeys: ['helloOn', 'bad key'], dataFiles: ['hello.json'] }, { displayName: { en: 'Ignored' }, order: 1 });
+  assert.deepEqual(meta, { id: 'hello', order: 7, defaultInstalled: true, category: 'core-pack', displayName: { en: 'Hello', 'zh-CN': '你好' }, description: {}, settingsKeys: ['helloOn'], dataFiles: ['hello.json'] });
+  assert.deepEqual(moduleMeta('bare'), { id: 'bare', order: 100, defaultInstalled: false, category: 'optional-pack', displayName: { en: 'bare' }, description: {}, settingsKeys: [], dataFiles: [] });
+  assert.equal(moduleMeta('x', { recommended: true }).defaultInstalled, true, 'a catalog entry may say recommended');
+
   assert.equal(pluginCompatibilityError({ id: 'optics', coreApi: CORE_API_VERSION }, '1.5.1'), '');
   assert.match(pluginCompatibilityError({ id: 'optics', coreRange: '>=1.4.7' }, '1.5.1'), /旧版接口/);
   assert.match(pluginCompatibilityError({ id: 'optics', coreApi: CORE_API_VERSION, coreRange: '>=9.0.0' }, '1.5.1'), /要求核心版本/);
-  assert.equal(pluginCompatibilityError({ id: 'optics', coreApi: 2 }, '1.5.1'), '', 'API 2 plugins still load');
-  assert.match(pluginCompatibilityError({ id: 'telemetry', version: '2.0.0', coreApi: 2 }, '1.5.1'), /过旧/);
-  assert.equal(pluginCompatibilityError({ id: 'telemetry', version: '2.2.0', coreApi: 3 }, '1.5.1'), '');
+  assert.match(pluginCompatibilityError({ id: 'optics', coreApi: 3 }, '1.5.1'), /旧版接口/, 'API 3 builds relied on feature code the core no longer has');
   assert.match(pluginCompatibilityError({ id: 'optics', coreApi: CORE_API_VERSION + 1 }, '1.5.1'), /请先更新 Antigravity Max/);
+});
+
+test('legacy migration maps v1.4 settings to the optional plugins that now own them', () => {
+  assert.deepEqual(detectLegacyUsedOptionalModules({}), []);
+  assert.deepEqual(detectLegacyUsedOptionalModules({ themePalette: 'obsidian', proxyEnabled: true }, { hasSavedSsh: true }).sort(), ['optics', 'proxy', 'ssh-remote']);
+  assert.deepEqual(detectLegacyUsedOptionalModules({ cornerStyle: 'balanced', targetFps: 120, userBubblePreset: 'accent', compact: false }), []);
+  for (const patch of [{ cornerStyle: 'round' }, { targetFps: 60 }, { userBubblePreset: 'mint' }]) {
+    assert.deepEqual(detectLegacyUsedOptionalModules({ cornerStyle: 'balanced', ...patch }), ['optics']);
+  }
 });
 
 test('HookBus runs prioritized pipelines and unloads a single module without disturbing sibling modules', async () => {
@@ -49,15 +47,6 @@ test('HookBus runs prioritized pipelines and unloads a single module without dis
   assert.deepEqual(calls, ['optics-disposed']);
   assert.equal(bus.runSync('beforeSend', 'msg'), 'msg+chat');
   assert.equal(bus.canHandleRpc('accounts.list'), true);
-});
-
-test('optics legacy detection compares every optics key to its default', () => {
-  const defaults = { cornerStyle: 'balanced', targetFps: 120, userBubblePreset: 'accent', compact: true };
-  assert.deepEqual(detectLegacyUsedOptionalModules({ ...defaults }, { defaults }), []);
-  assert.deepEqual(detectLegacyUsedOptionalModules({ ...defaults, compact: false }, { defaults }), []);
-  for (const patch of [{ cornerStyle: 'round' }, { targetFps: 60 }, { userBubblePreset: 'mint' }]) {
-    assert.deepEqual(detectLegacyUsedOptionalModules({ ...defaults, ...patch }, { defaults }), ['optics']);
-  }
 });
 
 test('coreRangeSatisfied supports >=X.Y.Z and exact versions', () => {

@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { gzipBundle } from '../../lib/package.mjs';
-import { isKnownModuleId } from './catalog.mjs';
+import { isValidModuleId } from './catalog.mjs';
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const MAX_MODULE_BUNDLE_BYTES = 12 * 1024 * 1024;
@@ -32,7 +32,7 @@ export function collectModuleBundle(moduleDir, versionOverride = '') {
   if (!existsSync(manifestPath)) throw new Error(`Missing module.json in ${dir}`);
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const id = manifest?.id;
-  if (!isKnownModuleId(id)) throw new Error(`Unknown module id: ${id}`);
+  if (!isValidModuleId(id)) throw new Error(`Unknown module id: ${id}`);
   const version = versionOverride || manifest.version;
   if (!VERSION_RE.test(version || '')) throw new Error(`Invalid module version for ${id}: ${version}`);
 
@@ -75,7 +75,7 @@ export function validateModuleBundle(bundle, { expectedId = '', expectedVersion 
   if (
     bundle?.format !== 1
     || bundle.kind !== 'agy-max-module'
-    || !isKnownModuleId(bundle.id)
+    || !isValidModuleId(bundle.id)
     || !VERSION_RE.test(bundle.version || '')
     || (expectedId && bundle.id !== expectedId)
     || (expectedVersion && bundle.version !== expectedVersion)

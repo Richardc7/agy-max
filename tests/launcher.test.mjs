@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
+import { readLaunchContributions, removeLaunchContribution, writeLaunchContribution } from '../lib/launch-env.mjs';
 import vm from 'node:vm';
 import {
   injectDebugArg,
@@ -427,7 +428,8 @@ test('macOS relaunch script waits for ancestor Antigravity process without pgrep
     assert.ok(script.includes('/bin/ps -axww -o args='));
     assert.ok(script.includes(') </dev/null >/dev/null 2>&1 &'));
     assert.ok(!script.includes('pgrep -f'));
-    assert.ok(script.includes('/usr/bin/open -n -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
+    assert.ok(script.includes('/usr/bin/open -n -a "$target" "$@" --args'));
+    assert.ok(script.includes("'--remote-debugging-port=0'"));
     assert.ok(!script.includes('--remote-debugging-port=0 >/dev/null 2>&1 &'));
 
     if (process.platform !== 'win32') {
@@ -771,19 +773,31 @@ test('isRemoteSshEnvironment detects headless SSH remote hosts without false pos
   assert.ok(html.includes('当前处于 SSH 远端模式'));
 });
 
-test('scheduleRelaunchWithDebugPort reads saved proxy settings across platforms without creating shortcuts', () => {
+test('scheduleRelaunchWithDebugPort applies launch contributions from installed plugins across platforms without creating shortcuts', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-relaunch-proxy-'));
   try {
     const dataDir = join(root, 'data');
     mkdirSync(dataDir, { recursive: true });
-    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
-      proxyEnabled: true,
-      proxyUrl: 'socks5h://127.0.0.1:7897',
-      proxyBypass: '192.168.0.0/16',
-      proxyForceHttp1: true
-    }));
+    const bypass = 'localhost,127.0.0.1,::1,[::1],192.168.0.0/16';
+    const proxyUrl = 'socks5h://127.0.0.1:7897';
+    const managed = {
+      env: {
+        HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl, ALL_PROXY: proxyUrl,
+        http_proxy: proxyUrl, https_proxy: proxyUrl, all_proxy: proxyUrl,
+        NO_PROXY: bypass, no_proxy: bypass,
+        AGY_POWERTOOLS_PROXY_SPEC: `${proxyUrl}|${bypass}|h1`,
+        GODEBUG: 'http2client=0'
+      },
+      args: ['--proxy-server=socks5://127.0.0.1:7897', '--proxy-bypass-list=localhost;127.0.0.1;[::1];192.168.0.0/16'],
+      proxyActive: true
+    };
+    const writeFixture = contribution => {
+      writeFileSync(join(dataDir, 'launch-contributions.json'), JSON.stringify({ format: 1, contributions: contribution ? { proxy: contribution } : {} }));
+      writeFileSync(join(dataDir, 'modules-manifest.json'), JSON.stringify({ format: 1, installed: ['proxy'] }));
+    };
+    writeFixture(managed);
 
-    // Windows: reads settings.json automatically (so account switch & update relaunch preserve proxy)
+    // Windows: reads launch contributions automatically (so account switch & update relaunch preserve proxy)
     const winExe = join(root, 'AppData', 'Local', 'Programs', 'antigravity', 'Antigravity.exe');
     mkdirSync(join(root, 'AppData', 'Local', 'Programs', 'antigravity'), { recursive: true });
     writeFileSync(winExe, '');
@@ -817,13 +831,11 @@ test('scheduleRelaunchWithDebugPort reads saved proxy settings across platforms 
       spawnProcess(cmd, args, opts) { macSpawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
     assert.equal(macRes.proxyActive, true);
-    assert.equal(macSpawned[0].opts.env.AGY_PROXY_URL, 'socks5h://127.0.0.1:7897');
-    assert.equal(macSpawned[0].opts.env.AGY_PROXY_CHROME_SERVER, 'socks5://127.0.0.1:7897');
-    assert.ok(macSpawned[0].args[1].includes('--env "HTTPS_PROXY=$p_url"'));
-    assert.ok(macSpawned[0].args[1].includes('--proxy-server=$p_chrome'));
-    assert.ok(macSpawned[0].args[1].includes('unset AGY_PROXY_URL'));
+    assert.equal(macSpawned[0].opts.env.HTTPS_PROXY, 'socks5h://127.0.0.1:7897');
+    assert.ok(macSpawned[0].args[1].includes("--env 'HTTPS_PROXY=socks5h://127.0.0.1:7897'"));
+    assert.ok(macSpawned[0].args[1].includes("'--proxy-server=socks5://127.0.0.1:7897'"));
 
-    // Linux: exports env + passes Chromium args
+    // Linux: inherits env + passes Chromium args
     const linExe = join(root, 'antigravity');
     writeFileSync(linExe, '');
     const linSpawned = [];
@@ -835,11 +847,14 @@ test('scheduleRelaunchWithDebugPort reads saved proxy settings across platforms 
       spawnProcess(cmd, args, opts) { linSpawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
     assert.equal(linRes.proxyActive, true);
-    assert.ok(linSpawned[0].args[1].includes('export HTTP_PROXY="$p_url"'));
-    assert.ok(linSpawned[0].args[1].includes('--proxy-server=$p_chrome'));
+    assert.equal(linSpawned[0].opts.env.HTTP_PROXY, 'socks5h://127.0.0.1:7897');
+    assert.ok(linSpawned[0].args[1].includes("'--proxy-server=socks5://127.0.0.1:7897'"));
 
     // Disabled proxy after plugin-managed proxy: Windows relaunch clears stale managed proxy env vars
-    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ proxyEnabled: false, proxyUrl: 'http://127.0.0.1:7897' }));
+    writeFixture({
+      unset: ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NO_PROXY', 'no_proxy', 'AGY_POWERTOOLS_PROXY_SPEC'],
+      unsetIf: [{ name: 'GODEBUG', equals: 'http2client=0' }]
+    });
     const offSpawned = [];
     const offRes = scheduleRelaunchWithDebugPort({
       dataDir,
@@ -854,6 +869,7 @@ test('scheduleRelaunchWithDebugPort reads saved proxy settings across platforms 
     assert.ok(!psOffBody.includes('--proxy-server='));
 
     // Disabled plugin proxy with external inherited proxy: Windows relaunch preserves per-scheme rules & loopback bypass
+    writeFixture(null);
     const extSpawned = [];
     const extRes = scheduleRelaunchWithDebugPort({
       dataDir,
@@ -1226,19 +1242,35 @@ test('macOS relaunch passes appName via env to prevent shell injection and omits
     mkdirSync(binDir, { recursive: true });
     const lsExe = join(binDir, 'language_server');
     writeFileSync(lsExe, '');
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const proxyUrl = 'http://alice:s3cr3tPass@127.0.0.1:7897';
+    const bypass = 'localhost,127.0.0.1,::1,[::1],10.0.0.0/8';
+    writeFileSync(join(dataDir, 'launch-contributions.json'), JSON.stringify({
+      format: 1,
+      contributions: {
+        proxy: {
+          env: {
+            HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl, ALL_PROXY: proxyUrl,
+            http_proxy: proxyUrl, https_proxy: proxyUrl, all_proxy: proxyUrl,
+            NO_PROXY: bypass, no_proxy: bypass,
+            AGY_POWERTOOLS_PROXY_SPEC: `${proxyUrl}|${bypass}|h1`,
+            GODEBUG: 'http2client=0'
+          },
+          args: ['--proxy-server=http://127.0.0.1:7897', '--proxy-bypass-list=localhost;127.0.0.1;[::1];10.0.0.0/8'],
+          secretEnv: ['HTTP_PROXY'],
+          proxyActive: true
+        }
+      }
+    }));
+    writeFileSync(join(dataDir, 'modules-manifest.json'), JSON.stringify({ format: 1, installed: ['proxy'] }));
 
     const spawned = [];
     const res = scheduleRelaunchWithDebugPort({
-      dataDir: join(root, 'data'),
+      dataDir,
       home: root,
       platform: 'darwin',
       env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe },
-      proxy: {
-        enabled: true,
-        url: 'http://alice:s3cr3tPass@127.0.0.1:7897',
-        bypass: '10.0.0.0/8',
-        forceHttp1: true
-      },
       spawnProcess(cmd, args, opts) { spawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
 
@@ -1256,15 +1288,15 @@ test('macOS relaunch passes appName via env to prevent shell injection and omits
     assert.equal(script.includes('$(id)'), false);
     assert.equal(script.includes('uname'), false);
 
-    // 2. Proxy credentials stay in exported env vars and are NOT passed to /usr/bin/open --env argv
-    assert.equal(env.AGY_PROXY_URL, 'http://alice:s3cr3tPass@127.0.0.1:7897');
-    assert.ok(script.includes('export HTTP_PROXY="$p_url"'));
-    assert.equal(script.includes('--env "HTTP_PROXY=$p_url"'), false);
-    assert.equal(script.includes('--env "HTTPS_PROXY=$p_url"'), false);
-    assert.equal(script.includes('--env "AGY_POWERTOOLS_PROXY_SPEC=$p_spec"'), false);
+    // 2. Proxy credentials travel only in the spawned environment; the sh -c script (visible in ps) omits them
+    assert.equal(env.HTTP_PROXY, proxyUrl);
+    assert.equal(env.NO_PROXY, bypass);
+    assert.equal(env.GODEBUG, 'http2client=0');
     assert.equal(script.includes('s3cr3tPass'), false);
-    assert.ok(script.includes('--env "NO_PROXY=$p_bypass"'));
-    assert.ok(script.includes('--env "GODEBUG=http2client=0"'));
+    assert.equal(script.includes("--env 'HTTP_PROXY="), false);
+    assert.equal(script.includes("--env 'HTTPS_PROXY="), false);
+    assert.ok(script.includes('nohup "$target/Contents/MacOS/$app_exe"'));
+    assert.ok(script.includes("'--proxy-server=http://127.0.0.1:7897'"));
 
     if (process.platform !== 'win32') {
       const check = spawnSync('sh', ['-n', '-c', script], { encoding: 'utf8' });
@@ -1806,6 +1838,68 @@ test('Windows shortcut cold-start prelauncher unwraps 2.39+ without duplicate ta
     assert.equal(disabledRun.runs.length, 1);
     assert.equal(disabledRun.runs[0].style, 1);
     assert.equal(disabledRun.runs[0].cmd, `"${exePath}" --remote-debugging-port=0`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('launch contributions validate env names and values and are read only for installed plugins', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-launch-env-'));
+  try {
+    writeLaunchContribution({
+      dataDir: dir,
+      id: 'proxy',
+      contribution: {
+        env: { HTTP_PROXY: 'http://127.0.0.1:7897', 'bad name': 'x', BAD: 'line\nbreak' },
+        unset: ['GODEBUG', 'bad name'],
+        unsetIf: [{ name: 'GODEBUG', equals: 'http2client=0' }, { name: 'bad name', equals: 'x' }],
+        args: ['--proxy-server=http://127.0.0.1:7897', 'bad\narg'],
+        secretEnv: ['HTTP_PROXY'],
+        proxyActive: true
+      }
+    });
+    const raw = JSON.parse(readFileSync(join(dir, 'launch-contributions.json'), 'utf8')).contributions.proxy;
+    assert.deepEqual(Object.keys(raw.env), ['HTTP_PROXY']);
+    assert.deepEqual(raw.unset, ['GODEBUG']);
+    assert.deepEqual(raw.args, ['--proxy-server=http://127.0.0.1:7897']);
+    assert.deepEqual(readLaunchContributions({ dataDir: dir, installedIds: ['proxy'] })[0].secretEnv, ['HTTP_PROXY']);
+    assert.deepEqual(readLaunchContributions({ dataDir: dir, installedIds: ['other'] }), []);
+    removeLaunchContribution({ dataDir: dir, id: 'proxy' });
+    assert.equal(existsSync(join(dir, 'launch-contributions.json')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('env a plugin contributed on the previous launch is cleared once that plugin stops contributing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-launch-stale-'));
+  try {
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const winExe = join(root, 'AppData', 'Local', 'Programs', 'antigravity', 'Antigravity.exe');
+    mkdirSync(dirname(winExe), { recursive: true });
+    writeFileSync(winExe, '');
+    const launch = () => {
+      const spawned = [];
+      scheduleRelaunchWithDebugPort({
+        dataDir,
+        home: root,
+        platform: 'win32',
+        env: { LOCALAPPDATA: join(root, 'AppData', 'Local'), HTTPS_PROXY: 'http://127.0.0.1:7897' },
+        spawnProcess(cmd, args, opts) { spawned.push({ cmd, args, opts }); return { unref() {} }; }
+      });
+      return readFileSync(spawned[0].opts.env.AGY_RELAUNCH_SCRIPT, 'utf8');
+    };
+    writeFileSync(join(dataDir, 'launch-contributions.json'), JSON.stringify({ format: 1, contributions: { proxy: { env: { HTTPS_PROXY: 'http://127.0.0.1:7897' }, proxyActive: true } } }));
+    writeFileSync(join(dataDir, 'modules-manifest.json'), JSON.stringify({ format: 1, installed: ['proxy'] }));
+    assert.ok(launch().includes("$env:HTTPS_PROXY = 'http://127.0.0.1:7897'"));
+
+    // Uninstalled: its contribution is gone, and the ambient variable it left behind is cleared, not inherited.
+    writeFileSync(join(dataDir, 'launch-contributions.json'), JSON.stringify({ format: 1, contributions: {} }));
+    writeFileSync(join(dataDir, 'modules-manifest.json'), JSON.stringify({ format: 1, installed: [] }));
+    const off = launch();
+    assert.ok(off.includes('Remove-Item Env:HTTPS_PROXY'));
+    assert.ok(!off.includes('--proxy-server='));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -5,9 +5,7 @@ import { getAppDataDir, listRecentConversations, resolveConversationId, parseSes
 import { startNativeIntegration } from '../../lib/native-host.mjs';
 import { serveRuntime, startParentWatchdog } from '../../lib/runtime-control.mjs';
 import { installationPaths } from '../../lib/lifecycle.mjs';
-import { createSettingsStore, DEFAULT_SETTINGS } from '../../lib/settings.mjs';
-import { syncBundledAgyFast } from '../../lib/agy-fast-bundle.mjs';
-import { createModuleRegistry } from '../../packages/core/module-registry.mjs';
+import { createSettingsStore } from '../../lib/settings.mjs';
 import { clearAutoRelaunchAttempt, configureLaunchers, hasCustomLauncher, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, scheduleRelaunchWithDebugPort } from '../../lib/launcher.mjs';
 import { inspectRunningColdStartHost, markColdStartConnected, maybeReopenColdStart } from '../../lib/cold-start-reopen.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
@@ -111,29 +109,16 @@ if (isMain()) {
         enabled: current.enabled !== false,
         language: current.language || 'zh-CN',
         platform: process.platform,
-        mode: remoteSsh ? 'ssh-remote' : 'local',
+        mode: remoteSsh ? 'remote' : 'local',
         manualCommand: remoteSsh ? '' : manualLaunchCommand({ home: paths.home }),
         update: updateStatus(paths.home)
       };
     },
     onToggle: async ({ enabled } = {}) => {
+      const prev = settings.get();
       const next = settings.set({ enabled: Boolean(enabled) });
-      try {
-        const registry = createModuleRegistry({
-          home: paths.home,
-          pluginRoot: paths.installed,
-          installedPluginDir: paths.installed,
-          dataDir: paths.data,
-          settingsStore: settings,
-          defaultSettings: DEFAULT_SETTINGS,
-          version,
-          syncIntegrations: true
-        });
-        registry.syncIntegrations();
-        // Only the agy-fast plugin manages agy-fast; without it, a user's own install is left alone.
-        const agyFastDir = registry.moduleDir('agy-fast');
-        if (agyFastDir) syncBundledAgyFast({ home: paths.home, enabled: Boolean(next.enabled && next.agyFast !== false), vendorDir: join(agyFastDir, 'vendor', 'agy-fast') });
-      } catch {}
+      // The host syncs plugin rules/hooks and tells loaded plugins, as for a change made in a window.
+      try { stop.settingsChanged?.(prev, { enabled: next.enabled }); } catch {}
       void stop.check?.();
       const health = await stop.health();
       if (next.enabled && !remoteSsh && !health.portReachable) {
@@ -142,7 +127,7 @@ if (isMain()) {
       }
       return { enabled: Boolean(next.enabled), relaunching: false };
     },
-    onRelaunch: () => remoteSsh ? { scheduled: false, reason: 'ssh-remote' } : scheduleRelaunchWithDebugPort({ dataDir: paths.data, home: paths.home }),
+    onRelaunch: () => remoteSsh ? { scheduled: false, reason: 'remote' } : scheduleRelaunchWithDebugPort({ dataDir: paths.data, home: paths.home }),
     onCheckUpdate: () => checkForUpdates({ currentVersion: version, home: paths.home }),
     onInstallUpdate: ({ version: expectedVersion } = {}) => startUpdate({ currentVersion: version, expectedVersion, home: paths.home }),
     onUpdateStatus: () => updateStatus(paths.home)

@@ -27,11 +27,11 @@ function sandbox(){const root=mkdtempSync(join(tmpdir(),'agy-lifecycle-')),home=
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
   const s=sandbox();try{
     await installPlugin({bundle:older,home:s.home,stop});mkdirSync(s.paths.data,{recursive:true});
-    const settingsStore=createSettingsStore(s.paths.data);settingsStore.set({language:'zh-CN',contextLimit:1000000,imageCompactDedupRead:false});
+    const settingsStore=createSettingsStore(s.paths.data);settingsStore.set({coldStartReopen:false,translateSessionTitles:true});
     const settings=readFileSync(join(s.paths.data,'settings.json'),'utf8');writeFileSync(join(s.paths.installed,'obsolete.txt'),'old');
     const result=await installPlugin({bundle:original,home:s.home,stop});assert.equal(result.version,original.version);assert.ok(existsSync(join(result.backup,'obsolete.txt')));assert.equal(existsSync(join(s.paths.installed,'obsolete.txt')),false);assert.equal(readFileSync(join(s.paths.data,'settings.json'),'utf8'),settings);
     const config=JSON.parse(readFileSync(s.paths.config));assert.deepEqual(config.plugins.other,{enabled:true});assert.equal(config.userSettings.language,'zh-CN');assert.equal(config.plugins['agy-max'].enabled,true);
-    assert.equal(JSON.parse(readFileSync(join(s.paths.installed,'hooks.json')))['agy-max/image-compact'].enabled,false);
+    assert.deepEqual(JSON.parse(readFileSync(join(s.paths.installed,'hooks.json'))),{},'plugins add their own agent hooks once loaded');
     assert.ok(!readdirSync(join(s.paths.root,'config','plugins')).some(name=>name.startsWith('.agy-max-stage')));
   }finally{s.clean();}
 });
@@ -97,7 +97,7 @@ test('strict CLI parsing and dry-run leave the home and existing configuration u
       assert.throws(()=>parseLifecycleArgs(args,{uninstall:true}));
     }
     const home=join(s.root,'Audit Folder'),plan=planLifecycle({home,source:resolve('.'),skipAgyFast:true});
-    assert.equal(plan.home,home);assert.equal(plan.agyFast.action,'skip');assert.deepEqual(plan.config.keys,['plugins.agy-max']);
+    assert.equal(plan.home,home);assert.deepEqual(plan.config.keys,['plugins.agy-max']);
     assert.equal(plan.shortcuts.action,'configure-debug-port');assert.equal(existsSync(home),false);
     const before=readFileSync(s.paths.config);
     const uninstall=planLifecycle({home:s.home,uninstall:true,purge:false});
@@ -472,7 +472,7 @@ test('stopRuntimes cleans stale ECONNREFUSED records with recycled live PIDs and
   }finally{await closeBroken?.();await closeHeadless?.();s.clean();}
 });
 
-test('installed uninstaller retains the entry point and credential indexes on failure, then succeeds on retry', async () => {
+test('installed uninstaller runs each installed plugin uninstall step and retains indexes on credential failure, then succeeds on retry', async () => {
   const s = sandbox();
   try {
     await installPlugin({ bundle: original, home: s.home, stop, skipAgyFast: true });
@@ -484,13 +484,23 @@ test('installed uninstaller retains the entry point and credential indexes on fa
     };
     mkdirSync(join(data, 'ssh-projects'), { recursive: true });
     for (const [name, value] of Object.entries(indexes)) atomicJson(join(data, name), value);
-    writeFileSync(join(installed, 'lib/credential-vault.mjs'), `
-      export const createCredentialVault = () => ({
-        removeSaved: () => ({ ok: true }),
-        deleteSecret: () => ({ ok: process.env.AGY_TEST_VAULT === 'open', error: 'locked' })
-      });
+    // The plugin owns its secrets; the core only asks it to clean up before deleting its files.
+    const moduleDir = join(data, 'modules', 'cred-test', '0.0.1');
+    mkdirSync(moduleDir, { recursive: true });
+    atomicJson(join(moduleDir, 'module.json'), { id: 'cred-test', version: '0.0.1', coreApi: 4, serverEntry: './service.mjs' });
+    writeFileSync(join(moduleDir, 'service.mjs'), `
+      export async function uninstallModule(ctx, { purgeData }) {
+        if (!purgeData) return {};
+        globalThis.__agyPluginUninstallArg = ctx.dataDir;
+        if (process.env.AGY_TEST_VAULT === 'locked') return { credentialFailures: [{ id: 'qa-provider', error: 'locked' }], keepDataFiles: ['ai-providers.json'] };
+        return { credentialRemoved: 2 };
+      }
     `);
-    writeFileSync(join(installed, 'lib/ssh-vault.mjs'), 'export const createSshCredentialVault = () => ({ removePassword: () => ({ ok: true }) });');
+    atomicJson(join(data, 'modules', 'cred-test', 'current.json'), { dir: '0.0.1', version: '0.0.1' });
+    atomicJson(join(data, 'modules-manifest.json'), { format: 1, installed: ['cred-test'], explicitlyUninstalled: [] });
+    writeFileSync(join(installed, 'lib/credential-vault.mjs'), `
+      export const createCredentialVault = () => ({ removeSaved: () => ({ ok: true }), deleteSecret: () => ({ ok: true }) });
+    `);
     const run = state => spawnSync(process.execPath, [join(installed, 'scripts/uninstall.mjs'), '--home', s.home, '--skip-agy-fast', '--json'], {
       cwd: s.home, encoding: 'utf8', env: { ...process.env, AGY_TEST_VAULT: state }
     });
@@ -505,6 +515,79 @@ test('installed uninstaller retains the entry point and credential indexes on fa
     assert.equal(result.purged, true);
     assert.deepEqual(result.credentials, { removed: 3, failures: [] });
     assert.equal(existsSync(installed), false);
+  } finally { s.clean(); }
+});
+
+test('full uninstall runs the plugin step, keeps the data files it names, and removes its launch contribution', async () => {
+  const s = sandbox();
+  try {
+    await installPlugin({ bundle: original, home: s.home, stop, skipAgyFast: true });
+    const { installed, data } = s.paths;
+    const moduleDir = join(data, 'modules', 'keep-test', '0.0.1');
+    mkdirSync(moduleDir, { recursive: true });
+    atomicJson(join(moduleDir, 'module.json'), { id: 'keep-test', version: '0.0.1', coreApi: 4, serverEntry: './service.mjs' });
+    writeFileSync(join(moduleDir, 'service.mjs'), `
+      export async function uninstallModule(ctx, { purgeData }) {
+        if (!purgeData) throw new Error('expected purgeData');
+        return { keepDataFiles: ['keep-me.json'] };
+      }
+    `);
+    atomicJson(join(data, 'modules', 'keep-test', 'current.json'), { dir: '0.0.1', version: '0.0.1' });
+    atomicJson(join(data, 'modules-manifest.json'), { format: 1, installed: ['keep-test'], explicitlyUninstalled: [] });
+    writeFileSync(join(data, 'keep-me.json'), '{"keep":true}');
+    writeFileSync(join(data, 'drop-me.json'), '{"keep":false}');
+    writeFileSync(join(data, 'launch-contributions.json'), JSON.stringify({ format: 1, contributions: { 'keep-test': { args: ['--x'] } } }));
+    const result = await uninstallPlugin({ home: s.home, purge: true, stop });
+    assert.equal(result.purged, true);
+    assert.equal(existsSync(installed), false);
+    assert.equal(existsSync(join(data, 'keep-me.json')), true);
+    assert.equal(existsSync(join(data, 'drop-me.json')), false);
+    assert.equal(existsSync(join(data, 'launch-contributions.json')), false);
+  } finally { s.clean(); }
+});
+
+test('a plugin uninstalled without purge still purges its secrets when Max itself is fully uninstalled', async () => {
+  const s = sandbox();
+  try {
+    await installPlugin({ bundle: original, home: s.home, stop, skipAgyFast: true });
+    const { createModuleRegistry } = await import('../packages/core/module-registry.mjs');
+    const { fakeGithub, makeSigner, pluginBundle, release } = await import('./helpers/plugin-fixtures.mjs');
+    const signer = makeSigner();
+    const marker = join(s.root, 'purged-secrets.txt');
+    const bytes = pluginBundle(signer, 'vault-user', '1.0.0', {
+      'service.mjs': `import { appendFileSync } from 'node:fs';
+export async function uninstallModule(ctx, { purgeData }) { if (purgeData) appendFileSync(${JSON.stringify(marker)}, ctx.moduleId + '\\n'); return {}; }`
+    }, { manifest: { serverEntry: './service.mjs', dataFiles: ['vault-user.json'] } });
+    const { fetcher } = fakeGithub({ release: release(signer, [{ id: 'vault-user', version: '1.0.0', bytes }]) });
+    const registry = createModuleRegistry({ home: s.home, pluginRoot: s.paths.installed, dataDir: s.paths.data, pluginsUrl: 'https://github.com/owner/agy-max-plugins', fetcher, trustedKeys: signer.keys });
+    await registry.installModule('vault-user');
+    writeFileSync(join(s.paths.data, 'vault-user.json'), '{"secretIds":["a"]}');
+    await registry.uninstallModule('vault-user', { purgeData: false });
+    assert.equal(existsSync(join(s.paths.data, 'modules', 'vault-user')), false, 'the program files are gone');
+    assert.equal(existsSync(join(s.paths.data, 'modules', '.retained', 'vault-user.bundle.gz')), true, 'the signed package is kept for a later purge');
+    assert.equal(existsSync(marker), false);
+
+    const unsigned = await uninstallPlugin({ home: s.home, purge: false, stop, trustedKeys: signer.keys });
+    assert.equal(unsigned.purged, false);
+    assert.equal(existsSync(marker), false, 'keeping settings keeps the secrets too');
+
+    const result = await uninstallPlugin({ home: s.home, purge: true, stop, trustedKeys: signer.keys });
+    assert.equal(result.purged, true);
+    assert.equal(readFileSync(marker, 'utf8'), 'vault-user\n', 'the retained plugin ran its own purge step');
+  } finally { s.clean(); }
+});
+
+test('a retained package that is not signed by a trusted key is never run', async () => {
+  const s = sandbox();
+  try {
+    await installPlugin({ bundle: original, home: s.home, stop, skipAgyFast: true });
+    const { makeSigner, pluginBundle } = await import('./helpers/plugin-fixtures.mjs');
+    const marker = join(s.root, 'ran.txt');
+    const evil = pluginBundle(makeSigner(), 'evil', '1.0.0', { 'service.mjs': `import { writeFileSync } from 'node:fs'; export function uninstallModule() { writeFileSync(${JSON.stringify(marker)}, 'x'); }` }, { manifest: { serverEntry: './service.mjs' } });
+    mkdirSync(join(s.paths.data, 'modules', '.retained'), { recursive: true });
+    writeFileSync(join(s.paths.data, 'modules', '.retained', 'evil.bundle.gz'), evil);
+    await uninstallPlugin({ home: s.home, purge: true, stop });
+    assert.equal(existsSync(marker), false);
   } finally { s.clean(); }
 });
 

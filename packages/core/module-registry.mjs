@@ -5,25 +5,62 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { compareVersions } from '../../lib/updates.mjs';
 import {
-  ALL_MODULE_IDS,
   pluginApiSupported,
-  DEFAULT_MODULE_IDS,
-  MODULE_BY_ID,
-  MODULE_CATALOG,
   detectLegacyUsedOptionalModules,
-  isKnownModuleId,
+  isValidModuleId,
+  moduleMeta,
   pluginCompatibilityError
 } from './catalog.mjs';
 import { decodeModuleBundle, sha256Hex, validateModuleBundle, writeModuleBundle } from './module-bundle.mjs';
+import { removeLaunchContribution } from '../../lib/launch-env.mjs';
 import { TRUSTED_PLUGIN_KEYS, assertSignedBundle, parseSignedCatalog } from './plugin-trust.mjs';
 
-// Prompt toggles ship as official plugin rule files so Antigravity loads them itself instead of agy-max editing the request.
-const PROMPT_RULE_FILES = Object.freeze({
-  stageUpdates: { file: 'agy-max-stage-updates.md', text: 'During this task, communicate brief visible progress updates in the user-facing response alongside tool calls. Before the first substantial tool action, write one concise sentence explaining the immediate next action and its purpose. After a meaningful finding, change of direction, or a few execution steps, write one or two concise sentences stating the result and next action. These are intermediate updates, not final answers: continue executing the task after each update. Do not narrate every command. Do not put updates only in private thinking, tool summaries, task artifacts, or notify_user. Use the user language. Never invent progress or expose private reasoning.' },
-  efficientIO: { file: 'agy-max-efficient-io.md', text: 'Reduce unnecessary model round trips while respecting the task and platform permissions. Locate relevant files and symbols with available purpose-built search tools first; otherwise prefer rg when available, respect ignore rules, and use commands appropriate to the operating system. Batch already-known, independent searches and file reads in the same tool round when supported. Keep dependent operations sequential and honor any user-requested sequence. Read sufficient surrounding code once; read small relevant files whole and bounded regions of large files. Reuse unchanged information. Prefer focused edits that preserve unrelated work. Run the checks appropriate to the change and avoid redundant checks after they pass. Report meaningful milestones rather than narrating every command. Lead the final response with the result; keep detail proportional to the task and honor explicit requests for detailed explanations. Do not assume any fixed command allowlist or promised performance gain.' },
-  pragmaticCoding: { file: 'agy-max-pragmatic-coding.md', text: 'Honor all user-defined rules and explicit instructions first. Practice surgical, high-signal engineering: diagnose root causes in the existing code before editing; make the smallest complete change that solves the task while matching local conventions, types, and abstractions; never refactor unrelated code, add speculative abstractions, introduce silent error-swallowing fallbacks, or write redundant comments explaining obvious lines. After modifying code, run focused verification appropriate to the touched area (such as targeted unit tests or syntax checks) and fix regressions caused by your changes. Keep responses concise and direct: lead with the outcome or answer, cite modified files clearly, and avoid filler preambles or repetitive closing summaries unless detailed explanation is requested.' },
-  replySuggestions: { file: 'agy-max-reply-suggestions.md', text: 'Reply suggestions are on. When you finish your turn and hand control back to the user, end your final message with two to five things the user might send you next: written in the user\'s voice and language, short (about 20 Chinese characters or 10 words at most), each a different way forward (go ahead, change course, ask). Write them once, after a blank line, as plain text on the very last line of your final message, space-separated, each as [next-button:TEXT], with nothing else on that line and nothing after it. Example: [next-button:Run the tests first] [next-button:Why did the filter not apply?]. Never put them in progress updates, code blocks, tool calls, files or artifacts, write none while you are still working, and never mention them.' }
-});
+// Rule files and agent hooks written by cores up to v1.5.3, before plugins declared their own.
+const LEGACY_RULE_FILES = Object.freeze(['agy-max-stage-updates.md', 'agy-max-efficient-io.md', 'agy-max-pragmatic-coding.md', 'agy-max-reply-suggestions.md']);
+const LEGACY_HOOK_ENTRIES = Object.freeze(['agy-max-telemetry', 'agy-max/cache-keepalive', 'agy-max/image-compact', 'agy-max-ssh-boundary']);
+const PLUGIN_RULE_PREFIX = 'agy-max-plugin-';
+const PLUGIN_HOOK_PREFIX = 'agy-max-plugin/';
+const HOOK_EVENTS = new Set(['PreInvocation', 'PostInvocation', 'PreToolUse', 'PostToolUse']);
+const PLUGIN_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}){0,3}$/;
+const HOOK_NAME_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+// Antigravity runs a hook command from its own process, so the command finds the core and asks it to run the
+// plugin script; the neutral answer is printed whenever the core or the plugin is missing so a hook never blocks a turn.
+function hookCommand(id, script, event) {
+  const passJson = JSON.stringify(JSON.stringify(event === 'PreToolUse' ? { decision: 'allow' } : {}));
+  const js = `const f=require('fs'),p=require('path'),u=require('url'),e=process.env,pass=()=>process.stdout.write(${passJson}),d=[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,p.join(require('os').homedir(),'.gemini','config','plugins','agy-max')].find(x=>x&&f.existsSync(p.join(x,'plugin.json'))&&f.existsSync(p.join(x,'scripts','plugin-hook.mjs')));if(d){const s=p.resolve(d,'scripts','plugin-hook.mjs');process.argv.splice(1,0,s);import(u.pathToFileURL(s).href).catch(pass)}else pass()`;
+  return `node -e ${JSON.stringify(js)} ${id} ${script} ${event}`;
+}
+
+// The plugin's `agentHooks` in module.json: { name: { setting?, events: { PreToolUse: [{ matcher?, script, timeout? }] } } }.
+export function pluginHookEntries(id, manifest) {
+  const entries = {};
+  for (const [name, spec] of Object.entries(manifest?.agentHooks && typeof manifest.agentHooks === 'object' ? manifest.agentHooks : {})) {
+    if (!HOOK_NAME_RE.test(name) || !spec || typeof spec.events !== 'object') continue;
+    const entry = {};
+    for (const [event, list] of Object.entries(spec.events)) {
+      if (!HOOK_EVENTS.has(event) || !Array.isArray(list)) continue;
+      const commands = list.filter(h => typeof h?.script === 'string' && PLUGIN_FILE_RE.test(h.script) && !h.script.split('/').includes('..')).map(h => {
+        const command = { type: 'command', command: hookCommand(id, h.script, event), timeout: Number.isInteger(h.timeout) && h.timeout > 0 && h.timeout <= 30 ? h.timeout : 5 };
+        return typeof h.matcher === 'string' && h.matcher ? { matcher: h.matcher, hooks: [command] } : command;
+      });
+      if (commands.length) entry[event] = commands;
+    }
+    if (Object.keys(entry).length) entries[`${PLUGIN_HOOK_PREFIX}${id}/${name}`] = { setting: typeof spec.setting === 'string' ? spec.setting : '', entry };
+  }
+  return entries;
+}
+
+// The plugin's `rules` in module.json: [{ file: 'rules/x.md', setting? }], copied as agy-max-plugin-<id>-<name>.md.
+export function pluginRuleFiles(id, manifest, dir) {
+  const files = [];
+  for (const rule of Array.isArray(manifest?.rules) ? manifest.rules : []) {
+    const file = typeof rule === 'string' ? rule : rule?.file;
+    if (typeof file !== 'string' || !PLUGIN_FILE_RE.test(file) || !file.endsWith('.md')) continue;
+    files.push({ source: join(dir, file), target: `${PLUGIN_RULE_PREFIX}${id}-${file.split('/').pop()}`, setting: typeof rule?.setting === 'string' ? rule.setting : '' });
+  }
+  return files;
+}
 
 const MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 // A 4 MB plugin took about 60 s from GitHub on a slow link; there is no bundled copy to fall back to any more.
@@ -152,8 +189,13 @@ async function fetchBytes(url, fetcher, { maxBytes = MAX_DOWNLOAD_BYTES, timeout
   return buf;
 }
 
-export function syncRuntimeModuleIntegrations({ installedPluginDir, promptRules = {}, keepAliveHookActive = false, imageCompactHookActive = false }) {
+// Writes what active plugins declare into the Antigravity plugin folder: their rule files and agent hooks.
+// `plugins` is [{ id, manifest, dir }] for active plugins; a rule or hook tied to a setting follows that setting,
+// and a setting this process does not know yet (plugin not loaded) leaves the current file as it is.
+export function syncRuntimeModuleIntegrations({ installedPluginDir, plugins = [], settings = {} }) {
   if (!installedPluginDir || !existsSync(join(installedPluginDir, 'plugin.json'))) return;
+  const enabled = settings?.enabled !== false;
+  const wanted = setting => (!setting ? enabled : settings?.[setting] === undefined ? null : enabled && settings[setting] === true);
   try {
     const mcpPath = join(installedPluginDir, 'mcp_config.json');
     if (existsSync(mcpPath) && !lstatSync(mcpPath).isSymbolicLink()) {
@@ -164,40 +206,40 @@ export function syncRuntimeModuleIntegrations({ installedPluginDir, promptRules 
       }
     }
     const hooksPath = join(installedPluginDir, 'hooks.json');
-    if (existsSync(hooksPath) && !lstatSync(hooksPath).isSymbolicLink()) {
-      const cur = readJsonSafe(hooksPath, null);
-      if (cur && typeof cur === 'object') {
-        let nextHooks = null;
-        if ('agy-max-ssh-boundary' in cur) {
-          const copy = { ...(nextHooks || cur) };
-          delete copy['agy-max-ssh-boundary'];
-          nextHooks = copy;
-        }
-        if (cur['agy-max/cache-keepalive']) {
-          const nextKeepAlive = Boolean(keepAliveHookActive);
-          if (cur['agy-max/cache-keepalive'].enabled !== nextKeepAlive) {
-            nextHooks = { ...(nextHooks || cur), 'agy-max/cache-keepalive': { ...cur['agy-max/cache-keepalive'], enabled: nextKeepAlive } };
-          }
-        }
-        const imageHook = 'agy-max/image-compact';
-        if (cur[imageHook] && cur[imageHook].enabled !== imageCompactHookActive) {
-          nextHooks = { ...(nextHooks || cur), [imageHook]: { ...cur[imageHook], enabled: imageCompactHookActive } };
-        }
-        if (nextHooks) writeAtomicJson(hooksPath, nextHooks, 0o644);
+    if (!existsSync(hooksPath) || !lstatSync(hooksPath).isSymbolicLink()) {
+      const cur = readJsonSafe(hooksPath, {}) || {};
+      const next = {};
+      for (const [name, value] of Object.entries(cur)) {
+        if (!LEGACY_HOOK_ENTRIES.includes(name) && !name.startsWith(PLUGIN_HOOK_PREFIX)) next[name] = value;
       }
+      for (const { id, manifest } of plugins) {
+        for (const [name, { setting, entry }] of Object.entries(pluginHookEntries(id, manifest))) {
+          const on = wanted(setting);
+          next[name] = { ...entry, enabled: on === null ? cur[name]?.enabled === true : on };
+        }
+      }
+      if (JSON.stringify(cur) !== JSON.stringify(next)) writeAtomicJson(hooksPath, next, 0o644);
     }
     const rulesDir = join(installedPluginDir, 'rules');
     if (existsSync(rulesDir) && !lstatSync(rulesDir).isSymbolicLink()) {
-      for (const [key, rule] of Object.entries(PROMPT_RULE_FILES)) {
-        const rulePath = join(rulesDir, rule.file);
-        const want = `---\ntrigger: always_on\n---\n\n${rule.text}\n`;
-        if (promptRules[key]) {
+      const keep = new Set();
+      for (const { id, manifest, dir } of plugins) {
+        for (const rule of pluginRuleFiles(id, manifest, dir)) {
+          const target = join(rulesDir, rule.target);
+          const on = wanted(rule.setting);
+          if (on === null) { if (existsSync(target)) keep.add(rule.target); continue; }
+          if (!on) continue;
+          let text = null;
+          try { text = readFileSync(rule.source, 'utf8'); } catch {}
+          if (text === null) continue;
+          keep.add(rule.target);
           let cur = null;
-          try { cur = readFileSync(rulePath, 'utf8'); } catch {}
-          if (cur !== want) writeFileSync(rulePath, want, { mode: 0o644 });
-        } else if (existsSync(rulePath)) {
-          unlinkSync(rulePath);
+          try { cur = readFileSync(target, 'utf8'); } catch {}
+          if (cur !== text) writeFileSync(target, text, { mode: 0o644 });
         }
+      }
+      for (const name of readdirSync(rulesDir)) {
+        if ((name.startsWith(PLUGIN_RULE_PREFIX) && !keep.has(name)) || LEGACY_RULE_FILES.includes(name)) unlinkSync(join(rulesDir, name));
       }
     }
   } catch { /* Never fail sidecar boot if installed dir is read-only. */ }
@@ -243,10 +285,10 @@ export function createModuleRegistry({
       return err?.code === 'ENOENT' ? { missing: true } : { error: err };
     }
     if (!raw || raw.format !== 1 || !Array.isArray(raw.installed)) return { error: new Error('模块清单格式无效') };
-    const ids = list => [...new Set((Array.isArray(list) ? list : []).filter(isKnownModuleId))];
+    const ids = list => [...new Set((Array.isArray(list) ? list : []).filter(isValidModuleId))];
     const devMounts = {};
     for (const [id, dir] of Object.entries(raw.devMounts && typeof raw.devMounts === 'object' ? raw.devMounts : {})) {
-      if (isKnownModuleId(id) && typeof dir === 'string' && isAbsolute(dir)) devMounts[id] = dir;
+      if (isValidModuleId(id) && typeof dir === 'string' && isAbsolute(dir)) devMounts[id] = dir;
     }
     return { manifest: {
       format: 1,
@@ -276,8 +318,8 @@ export function createModuleRegistry({
       migratedFromLegacy: Boolean(next.migratedFromLegacy),
       ...(next.agyFastMigrated ? { agyFastMigrated: true } : {}),
       ...(pendingLegacy.length ? { pendingLegacy } : {}),
-      installed: [...new Set(next.installed.filter(isKnownModuleId))],
-      explicitlyUninstalled: [...new Set((next.explicitlyUninstalled || []).filter(isKnownModuleId))],
+      installed: [...new Set(next.installed.filter(isValidModuleId))],
+      explicitlyUninstalled: [...new Set((next.explicitlyUninstalled || []).filter(isValidModuleId))],
       ...(devMounts ? { devMounts } : {}),
       ...(pendingRemoval.length ? { pendingRemoval } : {}),
       updatedAt: Date.now()
@@ -299,20 +341,14 @@ export function createModuleRegistry({
   function syncIntegrationsIfNeeded(manifest) {
     if (!syncIntegrations || !manifest) return;
     const targetDir = installedPluginDir || resolvedPluginRoot;
-    const curOpts = settingsStore?.get?.() || defaultSettings || {};
-    const telemetryActive = Boolean(resolveModuleState('telemetry', manifest)?.active);
-    const chatFlowOn = curOpts.enabled !== false && Boolean(resolveModuleState('chat-flow', manifest)?.active);
-    syncRuntimeModuleIntegrations({
-      installedPluginDir: targetDir,
-      promptRules: {
-        stageUpdates: chatFlowOn && curOpts.stageUpdates === true,
-        efficientIO: chatFlowOn && curOpts.efficientIO === true,
-        pragmaticCoding: chatFlowOn && curOpts.pragmaticCoding === true,
-        replySuggestions: chatFlowOn
-      },
-      keepAliveHookActive: Boolean(curOpts.enabled !== false && curOpts.cacheKeepAlive === true && telemetryActive),
-      imageCompactHookActive: telemetryActive && curOpts.enabled !== false && curOpts.imageCompactDedupRead !== false
-    });
+    const plugins = [];
+    for (const id of knownIds(manifest)) {
+      const st = resolveModuleState(id, manifest);
+      if (!st?.active) continue;
+      const moduleJson = readJsonSafe(join(st.dir, 'module.json'), null);
+      if (moduleJson) plugins.push({ id, manifest: moduleJson, dir: st.dir });
+    }
+    syncRuntimeModuleIntegrations({ installedPluginDir: targetDir, plugins, settings: settingsStore?.get?.() || defaultSettings || {} });
   }
 
   function hasSavedSshProjects() {
@@ -326,11 +362,7 @@ export function createModuleRegistry({
     const settingsPath = join(resolvedDataDir, 'settings.json');
     // Upgraders from v1.4.x keep the optional modules they were using; they wait in pendingLegacy until a package arrives.
     const legacyExtra = existsSync(settingsPath)
-      ? detectLegacyUsedOptionalModules(readJsonSafe(settingsPath, {}), {
-        hasSavedAccounts: hasNonEmptyArrayInJson(join(resolvedDataDir, 'accounts.json'), 'accounts'),
-        hasSavedSsh: hasSavedSshProjects(),
-        defaults: defaultSettings
-      })
+      ? detectLegacyUsedOptionalModules(readJsonSafe(settingsPath, {}), { hasSavedSsh: hasSavedSshProjects() })
       : [];
     return {
       format: 1,
@@ -378,7 +410,7 @@ export function createModuleRegistry({
     if (read.error) {
       // The manifest exists but is unreadable (AV lock, partial write): keep what is on disk instead of
       // re-running first install, which would bring back modules the user uninstalled. Nothing is saved here.
-      const installed = ALL_MODULE_IDS.filter(id => storedDir(id));
+      const installed = storedIds();
       manifest = {
         format: 1,
         initializedVersion: version,
@@ -386,7 +418,7 @@ export function createModuleRegistry({
         agyFastMigrated: true,
         installed,
         pendingLegacy: [],
-        explicitlyUninstalled: ALL_MODULE_IDS.filter(id => !installed.includes(id)),
+        explicitlyUninstalled: [],
         devMounts: {},
         pendingRemoval: [],
         readError: String(read.error?.message || read.error)
@@ -443,14 +475,28 @@ export function createModuleRegistry({
     }
   }
 
+  // Plugins stored on disk, in any core's layout.
+  function storedIds() {
+    try { return readdirSync(modulesRoot).filter(id => isValidModuleId(id) && storedDir(id)); } catch { return []; }
+  }
+
+  // Every plugin this core can say something about: chosen, carried over, mounted, stored, or listed by a signed catalog.
+  function knownIds(manifest = ensureInitialized()) {
+    const ids = new Set([...manifest.installed, ...(manifest.pendingLegacy || []), ...Object.keys(manifest.devMounts || {}), ...storedIds()]);
+    const catalog = cachedCatalog();
+    for (const entry of catalog?.plugins || []) if (isValidModuleId(entry?.id) && catalogEntry(catalog, entry.id)) ids.add(entry.id);
+    return [...ids];
+  }
+
   function resolveModuleState(id, manifest = ensureInitialized()) {
-    const meta = MODULE_BY_ID.get(id);
-    if (!meta) return null;
+    if (!isValidModuleId(id)) return null;
+    const listed = catalogEntry(cachedCatalog(), id);
     const pendingRemoval = (manifest.pendingRemoval || []).filter(name => name === id || name.startsWith(`${id}/`) || name.startsWith(`.trash-${id}-`));
     const devDir = resolveDevLocalDir(id, manifest);
     if (devDir) {
       const moduleJson = readJsonSafe(join(devDir, 'module.json'), {});
       const error = pluginCompatibilityError(moduleJson, version);
+      const meta = moduleMeta(id, moduleJson, listed);
       return {
         ...meta,
         installed: true,
@@ -461,7 +507,7 @@ export function createModuleRegistry({
         dir: devDir,
         installedVersion: moduleJson.version || '',
         bytes: directoryByteSize(devDir),
-        hasSavedData: hasSavedModuleData(id),
+        hasSavedData: hasSavedModuleData(id, meta),
         pendingRemoval
       };
     }
@@ -471,6 +517,7 @@ export function createModuleRegistry({
     const moduleJson = dir ? readJsonSafe(join(dir, 'module.json'), {}) : null;
     const error = dir ? pluginCompatibilityError(moduleJson, version) : '';
     const receipt = dir ? readJsonSafe(join(dir, '.agy-module-receipt.json'), null) : null;
+    const meta = moduleMeta(id, moduleJson, listed);
     return {
       ...meta,
       installed: Boolean(dir),
@@ -483,24 +530,25 @@ export function createModuleRegistry({
       dir,
       installedVersion: moduleJson?.version || receipt?.version || '',
       bytes: dir ? (receipt?.totalBytes || directoryByteSize(dir)) : 0,
-      hasSavedData: hasSavedModuleData(id),
+      hasSavedData: hasSavedModuleData(id, meta),
       pendingRemoval
     };
   }
 
-  function hasSavedModuleData(id) {
+  // Settings kept from an uninstall, or any data file the plugin declares, still on disk.
+  function hasSavedModuleData(id, meta) {
     if (existsSync(join(moduleDataRoot, id, 'settings.snapshot.json'))) return true;
-    if (id === 'chat-flow' && hasNonEmptyArrayInJson(join(resolvedDataDir, 'ai-providers.json'), 'providers')) return true;
-    if (id === 'ssh-remote' && hasSavedSshProjects()) return true;
-    return false;
+    return meta.dataFiles.some(name => {
+      try { return existsSync(assertSafeChild(resolvedDataDir, join(resolvedDataDir, name))); } catch { return false; }
+    });
   }
 
   function listModules() {
     const manifest = ensureInitialized();
     const catalog = cachedCatalog();
-    return MODULE_CATALOG.map(meta => {
-      const st = resolveModuleState(meta.id, manifest);
-      const latest = catalog ? catalogEntry(catalog, meta.id) : null;
+    return knownIds(manifest).map(id => {
+      const st = resolveModuleState(id, manifest);
+      const latest = catalog ? catalogEntry(catalog, id) : null;
       const installedVersion = st.installedVersion || '';
       return {
         id: st.id,
@@ -508,8 +556,8 @@ export function createModuleRegistry({
         defaultInstalled: st.defaultInstalled,
         recommended: st.defaultInstalled,
         category: st.category,
-        displayName: latest?.displayName && typeof latest.displayName === 'object' ? { ...st.displayName, ...latest.displayName } : st.displayName,
-        description: latest?.description && typeof latest.description === 'object' ? { ...st.description, ...latest.description } : st.description,
+        displayName: st.displayName,
+        description: st.description,
         installed: st.installed,
         active: st.active,
         source: st.source,
@@ -524,21 +572,22 @@ export function createModuleRegistry({
         cleanupPending: st.pendingRemoval.length > 0,
         error: st.error || ''
       };
-    });
+    }).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   }
 
   function activeIds() {
     const manifest = ensureInitialized();
-    return ALL_MODULE_IDS.filter(id => resolveModuleState(id, manifest)?.active);
+    return knownIds(manifest).map(id => resolveModuleState(id, manifest)).filter(st => st?.active)
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)).map(st => st.id);
   }
 
   function isActive(id) {
-    if (!isKnownModuleId(id)) return false;
+    if (!isValidModuleId(id)) return false;
     return Boolean(resolveModuleState(id)?.active);
   }
 
   function moduleDir(id) {
-    if (!isKnownModuleId(id)) return '';
+    if (!isValidModuleId(id)) return '';
     const st = resolveModuleState(id);
     return st?.active ? st.dir : '';
   }
@@ -677,7 +726,7 @@ export function createModuleRegistry({
 
   // Called once the new instance loaded in the host: drop every other version of this plugin.
   function confirmLoaded(id) {
-    if (!isKnownModuleId(id)) return;
+    if (!isValidModuleId(id)) return;
     const pointer = currentPointer(id);
     if (!pointer) return;
     const root = idRoot(id);
@@ -693,7 +742,7 @@ export function createModuleRegistry({
 
   // Switch back to the version that ran before the last install, e.g. when the new one failed to load.
   function rollback(id) {
-    if (!isKnownModuleId(id)) return false;
+    if (!isValidModuleId(id)) return false;
     const pointer = currentPointer(id);
     const root = idRoot(id);
     if (!pointer?.previous || readJsonSafe(join(root, pointer.previous, 'module.json'))?.id !== id) return false;
@@ -702,28 +751,22 @@ export function createModuleRegistry({
     return true;
   }
 
-  function restoreSettingsSnapshot(id) {
+  // Puts back the values saved at uninstall for keys the user has not set since. The plugin validates them once it
+  // loads, so a value its new version no longer accepts falls back to its default.
+  function restoreSettingsSnapshot(id, manifest) {
     const savedPatch = readJsonSafe(join(moduleDataRoot, id, 'settings.snapshot.json'), null);
-    if (!savedPatch || typeof savedPatch !== 'object' || !settingsStore?.set) return;
-    const allowed = new Set(MODULE_BY_ID.get(id)?.settingsKeys || []);
-    const cleanPatch = {};
-    for (const [k, v] of Object.entries(savedPatch)) {
-      if (allowed.has(k)) cleanPatch[k] = v;
-    }
-    if (id === 'chat-flow') {
-      if (cleanPatch.longPasteThreshold === 8000) cleanPatch.longPasteThreshold = 4000;
-      if (!['chip', 'attachment', 'off'].includes(cleanPatch.longPasteMode) && typeof savedPatch.longPasteAttach === 'boolean') {
-        cleanPatch.longPasteMode = savedPatch.longPasteAttach ? 'attachment' : 'off';
-      }
-    }
+    if (!savedPatch || typeof savedPatch !== 'object' || !settingsStore) return;
+    const allowed = new Set(moduleMeta(id, manifest).settingsKeys);
+    const cleanPatch = Object.fromEntries(Object.entries(savedPatch).filter(([k]) => allowed.has(k)));
     if (!Object.keys(cleanPatch).length) return;
-    try { settingsStore.set(cleanPatch); }
-    catch { for (const [k, v] of Object.entries(cleanPatch)) { try { settingsStore.set({ [k]: v }); } catch {} } }
+    if (typeof settingsStore.restore === 'function') { try { settingsStore.restore(cleanPatch); } catch {} return; }
+    for (const [k, v] of Object.entries(cleanPatch)) { try { settingsStore.set?.({ [k]: v }); } catch {} }
   }
 
   async function installVerified(id, bytes, bundle, source) {
     commitBundle(id, bytes, bundle, source);
-    restoreSettingsSnapshot(id);
+    rmSync(retainedBundlePath(id), { force: true });
+    restoreSettingsSnapshot(id, bundleManifest(bundle));
     const next = updateManifest(m => {
       m.installed = [...new Set([...m.installed, id])];
       m.explicitlyUninstalled = m.explicitlyUninstalled.filter(x => x !== id);
@@ -734,7 +777,7 @@ export function createModuleRegistry({
   }
 
   async function doInstall(id) {
-    if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
+    if (!isValidModuleId(id)) throw new Error(`无效的插件标识: ${id}`);
     const manifest = ensureInitialized();
     if (resolveModuleState(id, manifest).source === 'dev-local') return { ok: true, id, delivery: 'dev-local' };
     const { bytes, bundle, source } = await obtainBundle(id);
@@ -754,7 +797,7 @@ export function createModuleRegistry({
     }
     if (parsed?.kind === 'agy-max-module') {
       const id = parsed.id;
-      if (!isKnownModuleId(id)) throw new Error(`未知的插件标识: ${id}`);
+      if (!isValidModuleId(id)) throw new Error(`无效的插件标识: ${id}`);
       const bundle = verifyBundleBytes(id, bytes);
       await installVerified(id, bytes, bundle, 'offline');
       return { ok: true, installed: [id], available: [id], failed: [] };
@@ -766,7 +809,7 @@ export function createModuleRegistry({
     const catalog = parseSignedCatalog(catalogBytes, JSON.stringify(parsed.signature), trustedKeys);
     const stored = [];
     const failed = [];
-    for (const id of ALL_MODULE_IDS) {
+    for (const id of new Set((catalog.plugins || []).map(entry => entry?.id).filter(isValidModuleId))) {
       const entry = catalogEntry(catalog, id);
       if (!entry || typeof parsed.bundles[entry.asset] !== 'string') continue;
       try {
@@ -781,7 +824,7 @@ export function createModuleRegistry({
     writeAtomicBytes(join(offlineRoot, 'catalog.json'), catalogBytes);
     writeAtomicBytes(join(offlineRoot, 'catalog.json.sig'), Buffer.from(JSON.stringify(parsed.signature)));
     const manifest = ensureInitialized();
-    const wanted = new Set([...install.filter(isKnownModuleId), ...ALL_MODULE_IDS.filter(id => resolveModuleState(id, manifest).needsRepair)]);
+    const wanted = new Set([...install.filter(isValidModuleId), ...knownIds(manifest).filter(id => resolveModuleState(id, manifest).needsRepair)]);
     const installed = [];
     for (const id of wanted) {
       if (!stored.includes(id)) continue;
@@ -799,7 +842,7 @@ export function createModuleRegistry({
   async function doRepair() {
     const manifest = ensureInitialized();
     const results = [];
-    for (const id of ALL_MODULE_IDS) {
+    for (const id of knownIds(manifest)) {
       const st = resolveModuleState(id, manifest);
       if (!st.needsRepair || manifest.explicitlyUninstalled.includes(id)) continue;
       try {
@@ -827,60 +870,10 @@ export function createModuleRegistry({
 
   // ---------- uninstall ----------
 
-  // Saved account and SSH secrets live in the OS keychain, keyed by ids that only the files deleted on purge remember.
-  // Returns the ids whose secret could not be removed; their index file is then kept so the secrets are not orphaned.
-  const CREDENTIAL_INDEX_FILES = Object.freeze({ 'ssh-remote': ['ssh-projects', 'colab-hosts.json'], 'chat-flow': ['ai-providers.json'] });
-
-  async function purgeModuleCredentials(id) {
-    const secretsVault = async () => vaults?.secrets || vaults?.accounts || (await import('../../lib/credential-vault.mjs')).createCredentialVault({ home: resolvedHome });
-    const groups = [];
-    if (id === 'ssh-remote') {
-      const hosts = readJsonSafe(join(resolvedDataDir, 'ssh-projects', 'hosts.json'), {})?.hosts;
-      groups.push({
-        ids: hosts && typeof hosts === 'object' ? Object.keys(hosts) : [],
-        openVault: async () => vaults?.ssh || (await import('../../lib/ssh-vault.mjs')).createSshCredentialVault(),
-        removeOne: (vault, hostId) => vault.removePassword(hostId)
-      });
-      groups.push({
-        ids: (readJsonSafe(join(resolvedDataDir, 'colab-hosts.json'), {})?.hosts || []).map(h => h?.alias).filter(x => typeof x === 'string' && x),
-        openVault: secretsVault,
-        removeOne: (vault, alias) => vault.deleteSecret(`colab-signin:${alias}`)
-      });
-    } else if (id === 'chat-flow') {
-      groups.push({
-        ids: (readJsonSafe(join(resolvedDataDir, 'ai-providers.json'), {})?.providers || [])
-          .filter(p => p?.keyInVault && typeof p.id === 'string' && p.id)
-          .map(p => p.id),
-        openVault: secretsVault,
-        removeOne: (vault, providerId) => vault.deleteSecret(`ai-provider:${providerId}`)
-      });
-    }
-    const failures = [];
-    for (const { ids, openVault, removeOne } of groups) {
-      if (!ids.length) continue;
-      let vault;
-      try {
-        vault = await openVault();
-      } catch (err) {
-        failures.push(...ids.map(x => ({ id: x, error: String(err?.message || err) })));
-        continue;
-      }
-      for (const x of ids) {
-        try {
-          const res = await removeOne(vault, x);
-          if (res?.ok !== true && res?.status !== 'missing') failures.push({ id: x, error: String(res?.error || '凭据删除失败') });
-        } catch (err) {
-          failures.push({ id: x, error: String(err?.message || err) });
-        }
-      }
-    }
-    return failures;
-  }
-
   // Data files another installed plugin also declares stay in place on purge.
   function sharedDataFiles(exceptId, manifest) {
     const shared = new Set();
-    for (const other of ALL_MODULE_IDS) {
+    for (const other of knownIds(manifest)) {
       if (other === exceptId) continue;
       const st = resolveModuleState(other, manifest);
       if (!st.dir) continue;
@@ -891,17 +884,17 @@ export function createModuleRegistry({
   }
 
   async function doUninstall(id, { purgeData = false } = {}) {
-    if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
+    if (!isValidModuleId(id)) throw new Error(`无效的插件标识: ${id}`);
     const manifest = ensureInitialized();
     const current = resolveModuleState(id, manifest);
     if (current.source === 'dev-local') {
       throw new Error(`该模块当前以本地开发目录挂载 (${current.dir})，请先退出开发模式再卸载`);
     }
-    const meta = MODULE_BY_ID.get(id);
     const moduleJson = current.dir ? readJsonSafe(join(current.dir, 'module.json'), {}) || {} : {};
+    const meta = moduleMeta(id, moduleJson);
     const modDataDir = assertSafeChild(moduleDataRoot, join(moduleDataRoot, id));
 
-    if (!purgeData && settingsStore?.get && meta?.settingsKeys?.length) {
+    if (!purgeData && settingsStore?.get && meta.settingsKeys.length) {
       const curSettings = settingsStore.get();
       const snapshot = {};
       for (const key of meta.settingsKeys) {
@@ -916,32 +909,38 @@ export function createModuleRegistry({
       m.pendingLegacy = (m.pendingLegacy || []).filter(x => x !== id);
       m.explicitlyUninstalled = [...new Set([...m.explicitlyUninstalled, id])];
     });
+    // The plugin's own uninstallModule() undoes what it set up outside Max and, on purge, deletes its secrets.
+    // It reports secrets it could not delete and the index files to keep so those secrets are not orphaned.
     let cleanupFailures = [];
+    let credentialFailures = [];
+    let keepFiles = [];
     if (typeof stopModule === 'function') {
       try {
         const res = await stopModule(id, { uninstall: true, purgeData: Boolean(purgeData) });
         cleanupFailures = Array.isArray(res?.failures) ? res.failures : [];
+        credentialFailures = Array.isArray(res?.credentialFailures) ? res.credentialFailures : [];
+        keepFiles = Array.isArray(res?.keepDataFiles) ? res.keepDataFiles.filter(name => typeof name === 'string') : [];
       } catch (error) {
         cleanupFailures = [{ error: String(error?.message || error) }];
       }
     }
+    // A launch contribution only has meaning while its plugin is installed.
+    try { removeLaunchContribution({ dataDir: resolvedDataDir, id }); } catch {}
+    // A plain uninstall keeps the plugin's data and secrets. Its signed package stays beside them so a later
+    // full Max uninstall can still run the plugin's own purge step; a purge needs it no longer.
+    const retained = retainedBundlePath(id);
+    if (purgeData) rmSync(retained, { force: true });
+    else {
+      const kept = bundleBytes(id);
+      if (kept) try { writeAtomicBytes(retained, kept); } catch {}
+    }
     const next = updateManifest(m => { removeOrRecord(id, m); });
-
-    const credentialFailures = purgeData ? await purgeModuleCredentials(id) : [];
     const shared = purgeData ? sharedDataFiles(id, manifest) : new Set();
 
     if (purgeData) {
-      const keepFiles = credentialFailures.length ? CREDENTIAL_INDEX_FILES[id] || [] : [];
       rmSync(modDataDir, { recursive: true, force: true });
-      if (Array.isArray(moduleJson.settingsKeys)) settingsStore?.remove?.(moduleJson.settingsKeys);
-      if (settingsStore?.set && meta?.settingsKeys?.length) {
-        const resetPatch = {};
-        for (const key of meta.settingsKeys) {
-          if (key in defaultSettings) resetPatch[key] = defaultSettings[key];
-        }
-        if (Object.keys(resetPatch).length) settingsStore.set(resetPatch);
-      }
-      for (const name of moduleJson.dataFiles || []) {
+      if (meta.settingsKeys.length) settingsStore?.remove?.(meta.settingsKeys);
+      for (const name of meta.dataFiles) {
         if (typeof name !== 'string' || keepFiles.includes(name) || shared.has(name)) continue;
         try { rmSync(assertSafeChild(resolvedDataDir, join(resolvedDataDir, name)), { recursive: true, force: true }); }
         catch (error) { cleanupFailures.push({ error: `${name}: ${error?.message || error}` }); }
@@ -962,7 +961,7 @@ export function createModuleRegistry({
   // ---------- developer mounts ----------
 
   function mountDev(id, dir) {
-    if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
+    if (!isValidModuleId(id)) throw new Error(`无效的插件标识: ${id}`);
     if (typeof dir !== 'string' || !isAbsolute(dir)) throw new Error('开发目录必须是绝对路径');
     if (readJsonSafe(join(dir, 'module.json'), null)?.id !== id) throw new Error(`开发目录里的 module.json 不是 ${id}`);
     updateManifest(m => { m.devMounts = { ...(m.devMounts || {}), [id]: resolve(dir) }; });
@@ -977,6 +976,10 @@ export function createModuleRegistry({
       m.devMounts = mounts;
     });
     return listModules();
+  }
+
+  function retainedBundlePath(id) {
+    return assertSafeChild(modulesRoot, join(modulesRoot, '.retained', `${id}.bundle.gz`));
   }
 
   // Every mutation runs one at a time so two windows cannot interleave installs and overwrite each other's manifest.
@@ -1016,7 +1019,7 @@ export function createModuleRegistry({
     installModule: id => serial(async () => ({ ...await doInstall(id), modules: listModules() })),
     updateModule: id => serial(async () => ({ ...await doInstall(id), modules: listModules() })),
     installMany: ids => serial(async () => ({ ok: true, results: await doInstallMany(ids), modules: listModules() })),
-    installRecommended: () => serial(async () => ({ ok: true, results: await doInstallMany(DEFAULT_MODULE_IDS.filter(id => !isActive(id))), modules: listModules() })),
+    installRecommended: () => serial(async () => ({ ok: true, results: await doInstallMany(listModules().filter(m => m.recommended && !m.active).map(m => m.id)), modules: listModules() })),
     updateAll: () => serial(async () => ({ ok: true, results: await doInstallMany(listModules().filter(m => m.updateAvailable).map(m => m.id)), modules: listModules() })),
     repairSelected: () => serial(doRepair),
     importOffline: (bytes, opts) => serial(async () => ({ ...await doImportOffline(bytes, opts), modules: listModules() })),

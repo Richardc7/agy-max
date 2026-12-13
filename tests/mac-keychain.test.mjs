@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planMacKeychainWrite, SECURITY_LINE_BUDGET, writeMacGenericPassword } from '../lib/mac-keychain.mjs';
-import { createSshCredentialVault } from '../lib/ssh-vault.mjs';
 
 const plan = secret => planMacKeychainWrite({ service: 'agy-max-ssh-host', account: 'host-1', buf: Buffer.from(secret, 'utf8') });
 
@@ -40,15 +39,4 @@ test('mac keychain writer reports split commands and spawn errors as failures', 
   assert.deepEqual(failed, { ok: false, tier: 'hex', error: 'denied' });
   const errored = writeMacGenericPassword({ service: 's', account: 'a', buf: Buffer.from('pw'), runSpawn: () => ({ error: new Error('ETIMEDOUT') }) });
   assert.equal(errored.error, 'ETIMEDOUT');
-});
-
-test('ssh vault stores a 5 KB password on macOS via the JXA tier instead of failing', () => {
-  const calls = [];
-  const vault = createSshCredentialVault({ platform: 'darwin', runSpawn: (cmd, args, opts) => { calls.push({ cmd, args, input: String(opts?.input || '') }); return { status: 0, stdout: '', stderr: '' }; } });
-  const secret = 'p'.repeat(5000);
-  assert.deepEqual(vault.savePassword('host-1', secret), { ok: true });
-  const write = calls.find(c => c.cmd === '/usr/bin/osascript');
-  assert.ok(write, 'expected a JXA write');
-  assert.ok(!write.args.join(' ').includes(secret));
-  assert.ok(write.input.includes(Buffer.from(secret).toString('base64')));
 });
