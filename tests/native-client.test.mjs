@@ -44,9 +44,12 @@ test('language server is busy for background work, and denies restart while summ
 
 test('executionState surfaces SYSTEM_MESSAGE wakeup origin, notFullyIdle, and active subagents',()=>{
   const summaries={
-    main:{notFullyIdle:true},
-    'sub-1':{parentConversationId:'main',status:2,trajectoryMetadata:{subagentSpec:{role:'UI Verification'}}},
-    'sub-done':{parentConversationId:'main',status:1,trajectoryMetadata:{subagentSpec:{role:'Finished Check'}}}
+    main:{notFullyIdle:true,trajectoryMetadata:{rootConversationId:'main'}},
+    'sub-1':{parentConversationId:'main',status:2,trajectoryMetadata:{rootConversationId:'main',subagentSpec:{role:'UI Verification'}}},
+    'sub-nested':{parentConversationId:'sub-1',status:1,nestingDepth:2,trajectoryMetadata:{rootConversationId:'main',subagentSpec:{role:'Nested Worker'}}},
+    'sub-done':{parentConversationId:'main',status:1,trajectoryMetadata:{subagentSpec:{role:'Finished Check'}}},
+    'btw-running':{trajectoryType:22,status:2,summary:'Side question',trajectoryMetadata:{rootConversationId:'main'}},
+    'fork-like':{status:1,summary:'Cloned metadata without subagent markers',trajectoryMetadata:{rootConversationId:'main'}}
   };
   const reduxStore={getState:()=>({trajectorySummaries:{summaries}}),dispatch(){}};
   const snapshot={
@@ -78,6 +81,7 @@ test('executionState surfaces SYSTEM_MESSAGE wakeup origin, notFullyIdle, and ac
   assert.equal(ex.isSystemTurn,true);
   assert.equal(ex.notFullyIdle,true);
   assert.deepEqual(ex.activeSubagents,[{title:'UI Verification',status:'running'}]);
+  assert.deepEqual(Array.from(context.__agyNativeAdapter.subagents('main'), s => s.id).sort(), ['sub-1', 'sub-done', 'sub-nested']);
 });
 
 test('native fork inherits history via ForkConversation without sending a model prompt', async () => {
