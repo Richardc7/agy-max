@@ -28,7 +28,7 @@
   </p>
 </div>
 
-v1.5.3 moves the whole Telemetry & Quota UI and its window-side behavior from the core into the plugin: the core keeps only generic mount points and nothing you see changes. Plugin API 3 stays compatible with API 2, and after upgrading the Telemetry plugin switches to 2.2.0 in the background. [Full v1.5.3 release notes](docs/releases/v1.5.3.md#english)
+v1.6.0 moves to **Plugin API 4** (a fully plugin-agnostic core with all 11 signed plugins auto-upgrading to `v3.0.0`), adds a built-in top-bar **Mobile Link** tab, and redesigns **Settings** into an online-searchable **Plugin Marketplace**. [Full v1.6.0 release notes](docs/releases/v1.6.0.md#english)
 
 Colab SSH hosts: use Colab as a temporary SSH GPU host with its workspace, checkpoints and results persisted on Google Drive. Shutdown is manual by default. [Setup and runtime recovery guide (Chinese)](docs/colab-workspace.md).
 
@@ -190,6 +190,14 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.6.0
+
+- **Plugin-agnostic core (Plugin API 4)** Removed hardcoded plugin catalogs, settings and UI from the core so plugins declare their own settings, rules, hooks and cleanup in `module.json`; the companion [agy-max-plugins (`plugins-2026.12.13.4`)](https://github.com/wangbingnan136/agy-max-plugins/releases/tag/plugins-2026.12.13.4) ships all 11 signed API 4 `v3.0.0` packages for automatic background upgrade while keeping API 2/3 builds for older cores.
+- **Built-in top-bar Mobile Link module** (thanks to @ZhuAndiliba for PR #149) Ships permanently in the core tab bar for pairing and managing sessions/files from mobile, hardened with concurrency-safe conversation locks, safer project binding, and full CodeQL security fixes.
+- **Settings redesigned as online Plugin Marketplace** Unified single-row toolbar for online plugin search, catalog refresh and one-click installs, paired with a compact directory and live inspector; fixes offline collection visibility next to older online caches and exposes host UI primitives for API 4 plugin tabs.
+
+[Full v1.6.0 release notes](docs/releases/v1.6.0.md#english)
 
 ### v1.5.3
 
