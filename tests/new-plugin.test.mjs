@@ -138,3 +138,23 @@ test('plugin-dev mounts a plugin folder into an installed core by its module.jso
   await runPluginDev(['unmount', 'demo'], { paths, log: () => {} });
   await assert.rejects(runPluginDev(['bogus'], { paths }), /usage/);
 });
+
+test('a plugin only an imported offline collection has for this core is listed even when the online catalog is older', async t => {
+  const { offlineCollection } = await import('./helpers/plugin-fixtures.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-new-plugin-offline-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const signer = makeSigner();
+  const old = pluginBundle(signer, 'notes', '2.0.0', {}, { coreApi: 3 });
+  const { fetcher } = fakeGithub({ release: release(signer, [{ id: 'notes', version: '2.0.0', coreApi: 3, bytes: old }]) });
+  const registry = createModuleRegistry({ home: join(root, 'home'), pluginRoot: join(root, 'installed'), dataDir: join(root, 'data'), pluginsUrl: 'https://github.com/owner/agy-max-plugins', fetcher, trustedKeys: signer.keys });
+  await registry.checkUpdates();
+  assert.equal(registry.listModules().some(m => m.id === 'notes'), false, 'no build of it for this core online');
+  const fresh = pluginBundle(signer, 'notes', '3.0.0', {}, { manifest: { displayName: { en: 'Notes' } } });
+  await registry.importOffline(offlineCollection(release(signer, [{ id: 'notes', version: '3.0.0', bytes: fresh, meta: { displayName: { en: 'Notes' } } }], { tag: 'offline' })));
+  const listed = registry.listModules().find(m => m.id === 'notes');
+  assert.equal(listed?.installed, false);
+  assert.equal(listed.latestVersion, '3.0.0');
+  assert.equal(listed.displayName.en, 'Notes');
+  await registry.installModule('notes');
+  assert.equal(registry.isActive('notes'), true, 'installs from the offline copy when the online release has no build for this core');
+});

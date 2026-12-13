@@ -609,24 +609,30 @@ export function createModuleRegistry({
     return best;
   }
 
-  let catalogMemo = null;
+  const catalogMemo = new Map();
   function readVerifiedCatalog(path) {
     try {
       const st = statSync(path, { throwIfNoEntry: false });
       const sigSt = statSync(`${path}.sig`, { throwIfNoEntry: false });
       if (!st || !sigSt) return null;
-      const key = `${path}:${st.mtimeMs}:${st.size}:${sigSt.mtimeMs}`;
-      if (catalogMemo?.key === key) return catalogMemo.catalog;
+      const key = `${st.mtimeMs}:${st.size}:${sigSt.mtimeMs}`;
+      if (catalogMemo.get(path)?.key === key) return catalogMemo.get(path).catalog;
       const catalog = parseSignedCatalog(readFileSync(path), readFileSync(`${path}.sig`, 'utf8'), trustedKeys);
-      catalogMemo = { key, catalog };
+      catalogMemo.set(path, { key, catalog });
       return catalog;
     } catch {
       return null;
     }
   }
 
+  // What the plugin center lists: the last online catalog and an imported offline one together, so a plugin only an
+  // offline collection has for this core (e.g. before its online release) is still listed. catalogEntry() picks the
+  // newest build this core supports from either.
   function cachedCatalog() {
-    return readVerifiedCatalog(catalogCachePath) || readVerifiedCatalog(join(offlineRoot, 'catalog.json'));
+    const online = readVerifiedCatalog(catalogCachePath);
+    const offline = readVerifiedCatalog(join(offlineRoot, 'catalog.json'));
+    if (!online || !offline) return online || offline;
+    return { ...online, plugins: [...(online.plugins || []), ...(offline.plugins || [])] };
   }
 
   async function fetchCatalog() {
