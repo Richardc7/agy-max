@@ -1,7 +1,6 @@
 import { tmpdir } from 'node:os';
-import { join,resolve } from 'node:path';
-import { uninstallPlugin,parseLifecycleArgs,planLifecycle,assertOwnedPath } from '../lib/lifecycle.mjs';
-import { collectSavedCredentialIds,purgeSavedCredentials } from '../lib/ssh-uninstall-credentials.mjs';
+import { resolve } from 'node:path';
+import { uninstallPlugin,parseLifecycleArgs,planLifecycle } from '../lib/lifecycle.mjs';
 try{
   const originalCwd=process.cwd(),args=parseLifecycleArgs(process.argv.slice(2),{uninstall:true});
   if(args.help)console.log('Usage: uninstall [--home <directory>] [--keep-settings] [--skip-agy-fast] [--dry-run] [--json] [--help]');
@@ -11,12 +10,7 @@ try{
     if(args['dry-run'])result=planLifecycle({...options,uninstall:true});
     else{
       process.chdir(tmpdir());
-      result=await uninstallPlugin({...options,cleanupCredentials:async paths=>{
-        for(const file of ['accounts.json','ssh-projects/hosts.json','ai-providers.json','colab-hosts.json']){
-          assertOwnedPath(paths.home,join(paths.data,file));
-        }
-        return purgeSavedCredentials(collectSavedCredentialIds(paths.data),{home:paths.home});
-      }});
+      result=await uninstallPlugin(options);
     }
     if(args.json)console.log(JSON.stringify(result));
     else if(result.dryRun)console.log(JSON.stringify(result,null,2));

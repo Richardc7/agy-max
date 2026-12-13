@@ -19,7 +19,7 @@ function containsPath(root, path) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-export function buildSite({ root, outDir }) {
+export function buildSite({ root, outDir, plugins = [] }) {
   const sourceRoot = realpathSync(root);
   const outputRoot = realPathForOutput(outDir);
   const buildRoot = join(sourceRoot, 'dist');
@@ -37,12 +37,12 @@ export function buildSite({ root, outDir }) {
 
   writeFileSync(
     join(outDir, 'index.html'),
-    renderPage({ locale: 'en', version: pkg.version, assetPrefix: './' }),
+    renderPage({ locale: 'en', version: pkg.version, assetPrefix: './', plugins }),
     'utf8'
   );
   writeFileSync(
     join(outDir, 'zh', 'index.html'),
-    renderPage({ locale: 'zh', version: pkg.version, assetPrefix: '../' }),
+    renderPage({ locale: 'zh', version: pkg.version, assetPrefix: '../', plugins }),
     'utf8'
   );
 
@@ -67,6 +67,11 @@ export function buildSite({ root, outDir }) {
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  const outDir = resolve(process.argv[2] || join(root, 'dist', 'site'));
-  console.log(JSON.stringify(buildSite({ root, outDir })));
+  const args = process.argv.slice(2);
+  const catalogAt = args.indexOf('--plugins-catalog');
+  const catalogPath = catalogAt >= 0 ? args.splice(catalogAt, 2)[1] : '';
+  // The plugin list comes from the plugin repository's catalog.json, e.g. its latest release asset.
+  const plugins = catalogPath ? JSON.parse(readFileSync(resolve(catalogPath), 'utf8')).plugins || [] : [];
+  const outDir = resolve(args[0] || join(root, 'dist', 'site'));
+  console.log(JSON.stringify(buildSite({ root, outDir, plugins })));
 }

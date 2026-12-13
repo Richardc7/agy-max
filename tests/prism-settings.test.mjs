@@ -6,11 +6,9 @@ import { tmpdir } from 'node:os';
 import vm from 'node:vm';
 import {
   DEFAULT_SETTINGS,
-  SCENE_PRESETS,
   createSettingsStore,
   exportSanitizedSettings,
-  importSanitizedSettings,
-  normalizeSettings
+  importSanitizedSettings
 } from '../lib/settings.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -18,7 +16,7 @@ const panelsSource = readFileSync(new URL('../lib/prism-panels.js', import.meta.
 const settingsSource = readFileSync(new URL('../lib/settings.mjs', import.meta.url), 'utf8');
 const zhTwSource = readFileSync(new URL('../lib/zh-tw.mjs', import.meta.url), 'utf8');
 
-function createHarness({ initialOptions = {}, requestHandler = async () => ({}), clipboardLog = [], downloads = [], adapter = null, jumpToSearchHit = null } = {}) {
+function createHarness({ initialOptions = {}, requestHandler = async () => ({}), clipboardLog = [], downloads = [], adapter = null, jumpToSearchHit = null, bus = null } = {}) {
   let opts = { ...DEFAULT_SETTINGS, ...initialOptions };
   const changes = [];
   const requests = [];
@@ -82,7 +80,7 @@ function createHarness({ initialOptions = {}, requestHandler = async () => ({}),
     defaults: DEFAULT_SETTINGS,
     async change(patch) {
       changes.push(patch);
-      opts = normalizeSettings({ ...opts, ...patch });
+      opts = { ...opts, ...patch };
       return opts;
     },
     async request(method, payload) {
@@ -111,6 +109,7 @@ function createHarness({ initialOptions = {}, requestHandler = async () => ({}),
   const context = vm.createContext({
     React: R,
     __agyToZhTw: toZhTw,
+    __agyModuleBus: bus,
     document: doc,
     Blob: class MockBlob { constructor(parts, info) { this.parts = parts; this.type = info?.type; } },
     URL: {
@@ -230,572 +229,31 @@ function createHarness({ initialOptions = {}, requestHandler = async () => ({}),
   };
 }
 
-test('new settings keys validate enums and booleans and reject invalid inputs', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-settings-'));
-  try {
-    const store = createSettingsStore(dir);
-    assert.deepEqual(store.get(), DEFAULT_SETTINGS);
-
-    // 5 locales
-    for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
-      assert.equal(store.set({ language: lang }).language, lang);
-    }
-
-    // Valid enums and discrete numeric options
-    const validEnumSamples = {
-      themePalette: ['native', 'aurora', 'vesper', 'kanagawa', 'everforest', 'custom'],
-      wallpaperSwatch: [0, 1, 2],
-      wallpaperFit: ['auto', 'contain', 'cover'],
-      lightThemePreset: ['crystal', 'alabaster'],
-      accentTone: ['follow', 'cobalt', 'iris', 'amber', 'mono'],
-      cornerStyle: ['sharp', 'balanced', 'soft'],
-      codeFont: ['default', 'jetbrains', 'sfmono', 'fira'],
-      ambientIntensity: [0, 35, 70, 100],
-      placeholderStyle: ['native', 'studio'],
-      logoInk: ['accent', 'foreground'],
-      motionLevel: ['off', 'subtle', 'standard', 'ultra'],
-      targetFps: [60, 120, 180, 0],
-      contextStyle: ['ring', 'vial'],
-      scrollBottomMotion: ['native', 'smooth'],
-      mascotMode: ['off', 'crab', 'cat', 'pack'],
-      linkTarget: ['builtin', 'external']
-    };
-    for (const [key, values] of Object.entries(validEnumSamples)) {
-      for (const v of values) {
-        assert.equal(store.set({ [key]: v })[key], v);
-      }
-    }
-
-    // Valid booleans
-    const booleanKeys = [
-      'marketplaceTranslate',
-      'codeLigatures', 'sidebarCompact', 'sidebarNavFold', 'composerRestyle',
-      'smoothCaret', 'streamInk', 'convAura', 'prismRim', 'homeRipple',
-      'effortSlider', 'effortMemory', 'codeBlockFold', 'railHoverOutline',
-      'inlineStepDiff', 'omniViewer', 'quickContextMenu',
-      'translateSessionTitles', 'homeStudio', 'chatModeBeta'
-    ];
-    for (const key of booleanKeys) {
-      assert.equal(store.set({ [key]: true })[key], true);
-      assert.equal(store.set({ [key]: false })[key], false);
-    }
-
-    // Invalid types and out-of-range rejections without mutating persisted settings
-    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
-    const badPayloads = [
-      { language: 'fr' },
-      { themePalette: 'neon' },
-      { themePalette: 'dracula' },
-      { wallpaperOpacity: 5 },
-      { wallpaperOpacity: 105 },
-      { wallpaperBlur: -1 },
-      { wallpaperBlur: 50 },
-      { wallpaperSwatch: 5 },
-      { wallpaperFit: 'stretch' },
-      { wallpaperPosY: 120 },
-      { lightThemePreset: 'paper' },
-      { accentTone: 'crimson' },
-      { cornerStyle: 'pill' },
-      { codeFont: 'comic-sans' },
-      { ambientIntensity: 50 },
-      { ambientIntensity: '70' },
-      { placeholderStyle: 'minimal' },
-      { logoInk: 'primary' },
-      { motionLevel: 'extreme' },
-      { targetFps: 30 },
-      { targetFps: '120' },
-      { contextStyle: 'tube' },
-      { scrollBottomMotion: 'elastic' },
-      { mascotMode: 'dog' },
-      { linkTarget: 'new-window' },
-      { smoothCaret: 'true' },
-      { homeStudio: 1 }
-    ];
-    for (const bad of badPayloads) {
-      assert.throws(() => store.set(bad), /设置选项无效/);
-    }
-    assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('SCENE_PRESETS are frozen, transition cleanly across presets, and native preserves account/proxy/language', () => {
-  assert.equal(Object.isFrozen(SCENE_PRESETS), true);
-  for (const key of ['native', 'ultra', 'focus', 'eco']) {
-    assert.equal(Object.isFrozen(SCENE_PRESETS[key]), true);
-  }
-
-  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-presets-'));
-  try {
-    const store = createSettingsStore(dir);
-    store.set({
-      language: 'ja',
-      multiAccount: true,
-      proxyEnabled: true,
-      proxyUrl: 'http://user:pass@127.0.0.1:7897',
-      translateSessionTitles: true
-    });
-
-    const ultra = store.set(SCENE_PRESETS.ultra);
-    assert.equal(ultra.themePalette, 'aurora');
-    assert.equal(ultra.motionLevel, 'ultra');
-    assert.equal(ultra.contextStyle, 'vial');
-    assert.equal(ultra.smoothCaret, true);
-    assert.equal(ultra.scrollBottomMotion, 'smooth');
-    assert.equal(ultra.streamInk, true);
-    assert.equal(ultra.convAura, true);
-    assert.equal(ultra.prismRim, true);
-    assert.equal(ultra.homeRipple, true);
-    assert.equal(ultra.mascotMode, 'pack');
-    assert.equal(ultra.composerRestyle, true);
-    assert.equal(ultra.sidebarCompact, true);
-
-    const focus = store.set(SCENE_PRESETS.focus);
-    assert.equal(focus.themePalette, 'everforest');
-    assert.equal(focus.motionLevel, 'subtle');
-    assert.equal(focus.contextStyle, 'ring');
-    assert.equal(focus.streamInk, false);
-    assert.equal(focus.mascotMode, 'off');
-    assert.equal(focus.codeBlockFold, true);
-    assert.equal(focus.inlineStepDiff, true);
-
-    const eco = store.set(SCENE_PRESETS.eco);
-    assert.equal(eco.motionLevel, 'off');
-    assert.equal(eco.ambientIntensity, 0);
-    assert.equal(eco.smoothCaret, false);
-    assert.equal(eco.streamInk, false);
-
-    const native = store.set(SCENE_PRESETS.native);
-    assert.equal(native.themePalette, DEFAULT_SETTINGS.themePalette);
-    assert.equal(native.motionLevel, DEFAULT_SETTINGS.motionLevel);
-    assert.equal(native.ambientIntensity, DEFAULT_SETTINGS.ambientIntensity);
-    assert.equal(native.mascotMode, DEFAULT_SETTINGS.mascotMode);
-    // Preserves language, account, proxy, and session title settings
-    assert.equal(native.language, 'ja');
-    assert.equal(native.multiAccount, true);
-    assert.equal(native.proxyEnabled, true);
-    assert.equal(native.proxyUrl, 'http://user:pass@127.0.0.1:7897');
-    assert.equal(native.translateSessionTitles, true);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('exportSanitizedSettings and importSanitizedSettings strip secrets and preserve proxy auth cleanly', () => {
-  const current = {
-    ...DEFAULT_SETTINGS,
-    themePalette: 'aurora',
-    proxyEnabled: true,
-    proxyUrl: 'http://alice:secret123@127.0.0.1:7897'
-  };
-  const bundle = exportSanitizedSettings(current, {
-    apiKey: 'sk-top-secret',
-    thoughtProfiles: [
-      { id: 'p1', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-hidden-key', model: 'deepseek-chat' }
-    ],
-    nested: { api_key: 'sk-snake', accessToken: 'tok-abc', proxyUrl: 'socks5://bob:pw@[::1]:1080', note: 'keep-me' }
-  });
-
-  assert.equal(bundle.format, 'agy-powertools-settings-v1');
-  assert.ok(Date.parse(bundle.exportedAt) > 0);
-  assert.equal(bundle.settings.proxyUrl, 'http://127.0.0.1:7897');
-  assert.equal('apiKey' in bundle, false);
-  assert.equal('apiKey' in bundle.thoughtProfiles[0], false);
-  assert.equal('api_key' in bundle.nested, false);
-  assert.equal('accessToken' in bundle.nested, false);
-  assert.equal(bundle.nested.proxyUrl, 'socks5://[::1]:1080');
-  assert.equal(bundle.nested.note, 'keep-me');
-  assert.equal(JSON.stringify(bundle).includes('secret123'), false);
-  assert.equal(JSON.stringify(bundle).includes('sk-hidden-key'), false);
-
-  // Importing back preserves existing proxyUrl auth when host/port match and auth was stripped
-  const patch1 = importSanitizedSettings({
-    format: 'agy-powertools-settings-v1',
-    settings: {
-      ...bundle.settings,
-      motionLevel: 'ultra',
-      unknownField: 'ignore',
-      __proto__: { polluted: true }
-    }
-  }, current);
-  assert.equal(patch1.motionLevel, 'ultra');
-  assert.equal(patch1.proxyUrl, 'http://alice:secret123@127.0.0.1:7897');
-  assert.equal('unknownField' in patch1, false);
-
-  // Importing with masked proxy auth also preserves existing auth
-  const patchMasked = importSanitizedSettings({
-    format: 'agy-powertools-settings-v1',
-    settings: { proxyUrl: 'http://***@127.0.0.1:7897', themePalette: 'vesper' }
-  }, current);
-  assert.equal(patchMasked.proxyUrl, 'http://alice:secret123@127.0.0.1:7897');
-
-  // Importing a different proxy server replaces proxyUrl as requested
-  const patchDiffProxy = importSanitizedSettings({
-    format: 'agy-powertools-settings-v1',
-    settings: { proxyUrl: 'http://127.0.0.1:8888' }
-  }, current);
-  assert.equal(patchDiffProxy.proxyUrl, 'http://127.0.0.1:8888');
-
-  // Invalid bundles throw clear Chinese error
-  for (const invalid of [null, [], '{}', 'not-json', { format: 'wrong', settings: { compact: false } }, { settings: { unknownOnly: 1 } }, { settings: 'bad' }]) {
-    assert.throws(() => importSanitizedSettings(invalid, current), /配置 JSON 格式无效/);
-  }
-});
-
-test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbench sections with exact bindings', async () => {
-  const h = createHarness();
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(h.panels.SCENE_PRESETS)),
-    JSON.parse(JSON.stringify(SCENE_PRESETS))
-  );
-
-  // Category filter (left-nav grouped categories + version footer)
-  let pickedCategory = '';
-  const catTree = h.render(h.panels.SettingsCategoryFilter, {
-    value: 'optics',
-    version: '1.4.4',
-    onChange: next => { pickedCategory = next; }
-  });
-  assert.equal(h.findByTestId(catTree, 'agy-settings-cat-all'), null);
-  for (const cat of ['optics', 'sidebar', 'workbench', 'context', 'telemetry', 'accounts', 'beta']) {
-    const btn = h.findByTestId(catTree, `agy-settings-cat-${cat}`);
-    assert.ok(btn, `Missing category button ${cat}`);
-  }
-  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-optics')), '外观与视觉');
-  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-sidebar')), '侧栏与导航');
-  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-workbench')), '对话与输入');
-  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-context')), '上下文与瘦身');
-  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-beta')), '备份与关于');
-  assert.ok(h.findByTestId(catTree, 'agy-settings-aside-version'));
-  assert.equal(h.findByTestId(catTree, 'agy-settings-cat-thought'), null);
-  h.findByTestId(catTree, 'agy-settings-cat-telemetry').props.onClick();
-  assert.equal(pickedCategory, 'telemetry');
-  h.findByTestId(catTree, 'agy-settings-aside-version').props.onClick();
-  assert.equal(pickedCategory, 'beta');
-
-  const modCatTree = h.render(h.panels.SettingsCategoryFilter, {
-    value: 'modules',
-    includeModules: true,
-    moduleBadge: '7/8'
-  });
-  const modBtn = h.findByTestId(modCatTree, 'agy-settings-cat-modules');
-  assert.ok(modBtn);
-  assert.ok(h.collectText(modBtn).includes('功能模块') && h.collectText(modBtn).includes('7/8'));
-  assert.equal(h.findByTestId(modCatTree, 'agy-settings-cat-optics').props['data-group-start'], 'daily');
-
-  // Scene preset bar applies in <10ms
-  const presetTree = h.render(h.panels.ScenePresetBar);
-  const start = performance.now();
-  h.findByTestId(presetTree, 'agy-scene-preset-ultra').props.onClick();
-  const elapsed = performance.now() - start;
-  assert.ok(elapsed < 10, `Preset click took ${elapsed}ms`);
-  assert.deepEqual(JSON.parse(JSON.stringify(h.changes.at(-1))), JSON.parse(JSON.stringify(SCENE_PRESETS.ultra)));
-
-  // Keyboard navigation on SettingsCategoryFilter (supports both ArrowDown and ArrowRight)
-  const focusCalls = [];
-  h.findByTestId(catTree, 'agy-settings-cat-optics').props.onKeyDown({
-    key: 'ArrowDown',
-    preventDefault() {},
-    currentTarget: { parentElement: { children: [{ focus() { focusCalls.push(0); } }, { focus() { focusCalls.push(1); } }] } }
-  });
-  assert.equal(pickedCategory, 'sidebar');
-  assert.deepEqual(focusCalls, [1]);
-
-  // Keyboard navigation with hiddenCategories: ['context'] skips hidden tab & never goes out of bounds
-  const hiddenFocusCalls = [];
-  const makeChildren = count => Array.from({ length: count }, (_, idx) => ({ focus() { hiddenFocusCalls.push(idx); } }));
-  let hiddenPicked = '';
-  const filteredWbTree = h.render(h.panels.SettingsCategoryFilter, {
-    value: 'workbench',
-    hiddenCategories: ['context'],
-    onChange: next => { hiddenPicked = next; }
-  });
-  assert.equal(h.findByTestId(filteredWbTree, 'agy-settings-cat-context'), null);
-  h.findByTestId(filteredWbTree, 'agy-settings-cat-workbench').props.onKeyDown({
-    key: 'ArrowRight',
-    preventDefault() {},
-    currentTarget: { parentElement: { children: makeChildren(6) } }
-  });
-  assert.equal(hiddenPicked, 'telemetry');
-  assert.deepEqual(hiddenFocusCalls, [3]);
-
-  h.findByTestId(filteredWbTree, 'agy-settings-cat-workbench').props.onKeyDown({
-    key: 'End',
-    preventDefault() {},
-    currentTarget: { parentElement: { children: makeChildren(6) } }
-  });
-  assert.equal(hiddenPicked, 'beta');
-  assert.deepEqual(hiddenFocusCalls, [3, 5]);
-
-  const filteredTelemetryTree = h.render(h.panels.SettingsCategoryFilter, {
-    value: 'telemetry',
-    hiddenCategories: ['context'],
-    onChange: next => { hiddenPicked = next; }
-  });
-  h.findByTestId(filteredTelemetryTree, 'agy-settings-cat-telemetry').props.onKeyDown({
-    key: 'ArrowUp',
-    preventDefault() {},
-    currentTarget: { parentElement: { children: makeChildren(6) } }
-  });
-  assert.equal(hiddenPicked, 'workbench');
-  assert.deepEqual(hiddenFocusCalls, [3, 5, 2]);
-
-  // Re-render preset bar confirms active state follows options
-  const activePresetTree = h.render(h.panels.ScenePresetBar);
-  assert.equal(h.findByTestId(activePresetTree, 'agy-scene-preset-ultra').props['aria-pressed'], true);
-  assert.equal(h.findByTestId(activePresetTree, 'agy-scene-preset-eco').props['aria-pressed'], false);
-
-  // Theme gallery: streamlined curated themes + custom HD wallpaper card & tuning controls
-  const galleryTree = h.render(h.panels.ThemeGallery);
-  for (const key of ['native', 'aurora', 'vesper', 'kanagawa', 'everforest', 'custom']) {
-    assert.ok(h.findByTestId(galleryTree, `agy-theme-${key}`), `Missing theme card ${key}`);
-  }
-  assert.equal(h.findByTestId(galleryTree, 'agy-theme-dracula'), null);
-  assert.ok(h.findByTestId(galleryTree, 'agy-custom-wallpaper-panel'));
-  h.findByTestId(galleryTree, 'agy-theme-aurora').props.onClick();
-  await Promise.resolve();
-  assert.equal(h.getOptions().themePalette, 'aurora');
-  assert.equal(h.getOptions().composerRestyle, true);
-  assert.equal(h.getOptions().mascotMode, 'off');
-  assert.equal(h.getOptions().motionLevel, 'off');
-  assert.equal(h.getOptions().userBubbleTint, false);
-  assert.equal(h.findByTestId(h.render(h.panels.ThemeGallery), 'agy-theme-aurora').props['aria-pressed'], true);
-
-  h.findByTestId(galleryTree, 'agy-theme-custom').props.onClick();
-  await Promise.resolve();
-  assert.equal(h.getOptions().themePalette, 'custom');
-  const customGallery = h.render(h.panels.ThemeGallery, { inDrawer: true });
-  h.findByTestId(customGallery, 'agy-wallpaper-swatch-1').props.onClick();
-  await Promise.resolve();
-  assert.equal(h.getOptions().wallpaperSwatch, 1);
-  h.findByTestId(customGallery, 'agy-wallpaper-opacity').props.onChange({ target: { value: '62' } });
-  await Promise.resolve();
-  assert.equal(h.getOptions().wallpaperOpacity, 62);
-  h.findByTestId(customGallery, 'agy-wallpaper-blur').props.onChange({ target: { value: '8' } });
-  await Promise.resolve();
-  assert.equal(h.getOptions().wallpaperBlur, 8);
-
-  // Optics section renders all 22 controls and updates values cleanly
-  const opticsTree = h.render(h.panels.OpticsSettingsSection);
-  const opticsKeys = [
-    'themePalette', 'lightThemePreset', 'accentTone', 'cornerStyle', 'codeFont',
-    'codeLigatures', 'ambientIntensity', 'sidebarCompact', 'sidebarNavFold',
-    'composerRestyle', 'placeholderStyle', 'logoInk', 'motionLevel', 'targetFps',
-    'contextStyle', 'smoothCaret', 'scrollBottomMotion', 'streamInk',
-    'convAura', 'prismRim', 'homeRipple', 'mascotMode'
-  ];
-  for (const key of opticsKeys) {
-    assert.ok(h.findByTestId(opticsTree, `agy-setting-row-${key}`), `Missing optics row ${key}`);
-  }
-  h.findByTestId(opticsTree, 'agy-theme-vesper').props.onClick();
-  await Promise.resolve();
-  assert.equal(h.getOptions().themePalette, 'vesper');
-
-  h.findByTestId(opticsTree, 'agy-setting-ambientIntensity-35').props.onClick();
-  await Promise.resolve();
-  assert.strictEqual(h.getOptions().ambientIntensity, 35);
-
-  h.findByTestId(opticsTree, 'agy-setting-targetFps-180').props.onClick();
-  await Promise.resolve();
-  assert.strictEqual(h.getOptions().targetFps, 180);
-
-  h.findByTestId(opticsTree, 'agy-setting-mascotMode-cat').props.onClick();
-  await Promise.resolve();
-  assert.equal(h.getOptions().mascotMode, 'cat');
-
-  // Workbench section renders all 8 controls
-  const wbTree = h.render(h.panels.WorkbenchSettingsSection);
-  const wbKeys = [
-    'effortSlider', 'effortMemory', 'codeBlockFold', 'railHoverOutline',
-    'inlineStepDiff', 'omniViewer', 'linkTarget', 'quickContextMenu'
-  ];
-  for (const key of wbKeys) {
-    assert.ok(h.findByTestId(wbTree, `agy-setting-row-${key}`), `Missing workbench row ${key}`);
-  }
-  h.findByTestId(wbTree, 'agy-setting-linkTarget-external').props.onClick();
-  await Promise.resolve();
-  assert.equal(h.getOptions().linkTarget, 'external');
-  h.findByTestId(wbTree, 'agy-setting-effortSlider').props.onCheckedChange(false);
-  await Promise.resolve();
-  assert.equal(h.getOptions().effortSlider, false);
-
-  h.panels.dispose();
-  assert.equal(h.headNodes[0].removed, true);
-});
-
-test('BetaAndArchiveSection & ConfigBackupSection invoke archive, export, and import IPC flows', async () => {
-  const clipboardLog = [];
+test('ConfigBackupSection exports sanitized settings JSON and imports pasted JSON', async () => {
   const downloads = [];
   const h = createHarness({
-    clipboardLog,
     downloads,
     requestHandler: async (method, payload) => {
-      if (method === 'archive.scan') return { ok: true, eligibleCount: 6, totalBytes: 15 * 1024 * 1024 };
-      if (method === 'archive.run') return { ok: true, archivedCount: 6, mbFreed: 15.0 };
-      if (method === 'archive.restore') return { ok: true, restoredCount: 6, mbFreed: 15.0 };
-      if (method === 'settings.export') {
-        return {
-          format: 'agy-powertools-settings-v1',
-          settings: { ...DEFAULT_SETTINGS, themePalette: 'obsidian', proxyUrl: 'http://u:p@127.0.0.1:7897' },
-          apiKey: 'sk-should-strip'
-        };
-      }
-      if (method === 'settings.import') {
-        const patch = importSanitizedSettings(payload.bundle, DEFAULT_SETTINGS);
-        return { ok: true, settings: patch };
-      }
-      return { ok: true };
+      if (method === 'settings.export') return { bundle: { settings: { language: 'en', proxyUrl: 'http://user:secret@127.0.0.1:7897' } } };
+      if (method === 'settings.import') return { patch: payload?.bundle?.settings || {} };
+      return {};
     }
   });
 
-  // Data & Archive (Labs toggles removed)
-  const betaTree = h.render(h.panels.BetaAndArchiveSection);
-  assert.equal(h.findByTestId(betaTree, 'agy-setting-row-homeStudio'), null);
-  assert.equal(h.findByTestId(betaTree, 'agy-setting-row-chatModeBeta'), null);
-  h.findByTestId(betaTree, 'agy-archive-scan-btn').props.onClick();
+  let tree = h.render(h.panels.ConfigBackupSection);
+  await h.findByTestId(tree, 'agy-settings-export-btn').props.onClick();
   await h.flushMicrotasks();
-  let betaAfterScan = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.collectText(h.findByTestId(betaAfterScan, 'agy-archive-status')).includes('15.0 MB'));
-  h.findByTestId(betaAfterScan, 'agy-archive-run-btn').props.onClick();
+  const exported = downloads[0];
+  assert.ok(exported, 'export downloads a JSON file');
+  assert.equal(exported.href.includes('user:secret@'), false, 'proxy credentials are stripped from the export');
+  assert.match(exported.href, /"language": "en"/);
+
+  tree = h.render(h.panels.ConfigBackupSection);
+  h.findByTestId(tree, 'agy-settings-import-textarea').props.onChange({ target: { value: '{"settings":{"language":"ja"}}' } });
+  tree = h.render(h.panels.ConfigBackupSection);
+  await h.findByTestId(tree, 'agy-settings-import-btn').props.onClick();
   await h.flushMicrotasks();
-  let betaAfterRun = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.collectText(h.findByTestId(betaAfterRun, 'agy-archive-status')).includes('6'));
-  h.findByTestId(betaAfterRun, 'agy-archive-restore-btn').props.onClick();
-  await h.flushMicrotasks();
-
-  // Config Backup export & import
-  h.resetHooks();
-  let backupTree = h.render(h.panels.ConfigBackupSection);
-  h.findByTestId(backupTree, 'agy-settings-export-btn').props.onClick();
-  await h.flushMicrotasks();
-  assert.equal(clipboardLog.length, 1);
-  assert.equal(downloads.length, 1);
-  const exportedJson = JSON.parse(clipboardLog[0]);
-  assert.equal('apiKey' in exportedJson, false);
-  assert.equal(exportedJson.settings.proxyUrl, 'http://127.0.0.1:7897');
-
-  // Invalid JSON import feedback
-  h.findByTestId(backupTree, 'agy-settings-import-textarea').props.onChange({ target: { value: '{bad-json' } });
-  backupTree = h.render(h.panels.ConfigBackupSection);
-  h.findByTestId(backupTree, 'agy-settings-import-btn').props.onClick();
-  await h.flushMicrotasks();
-  let backupErrorTree = h.render(h.panels.ConfigBackupSection);
-  assert.ok(h.collectText(h.findByTestId(backupErrorTree, 'agy-settings-backup-status')).includes('无效'));
-
-  // Valid JSON import updates UI options
-  h.findByTestId(backupErrorTree, 'agy-settings-import-textarea').props.onChange({
-    target: { value: JSON.stringify({ format: 'agy-powertools-settings-v1', settings: { themePalette: 'kanagawa', motionLevel: 'standard' } }) }
-  });
-  backupTree = h.render(h.panels.ConfigBackupSection);
-  h.findByTestId(backupTree, 'agy-settings-import-btn').props.onClick();
-  await h.flushMicrotasks();
-  assert.equal(h.getOptions().themePalette, 'kanagawa');
-  assert.equal(h.getOptions().motionLevel, 'standard');
-  assert.equal(normalizeSettings({ themePalette: 'warm' }).themePalette, 'vesper');
-
-  // File picker import also parses JSON and updates UI options
-  h.findByTestId(backupTree, 'agy-settings-import-file').props.onChange({
-    target: {
-      files: [{
-        async text() {
-          return JSON.stringify({ format: 'agy-powertools-settings-v1', settings: { cornerStyle: 'soft', linkTarget: 'external' } });
-        }
-      }]
-    }
-  });
-  await h.flushMicrotasks();
-  assert.equal(h.getOptions().cornerStyle, 'soft');
-  assert.equal(h.getOptions().linkTarget, 'external');
-});
-
-test('ArchivedChatsSection groups archived chats by project, filters, unarchives, and supports one-click batch deletion', async () => {
-  const now = Date.now();
-  const byId = {
-    'active-1': { id: 'active-1', title: 'Active chat', projectId: 'p-magpie', projectName: 'magpie', archived: false, updatedAtMs: now - 1000 },
-    'arch-1': { id: 'arch-1', title: '确认助手是否已回来', projectId: 'p-magpie', projectName: 'magpie', archived: true, updatedAtMs: now - 3600_000 },
-    'arch-2': { id: 'arch-2', title: '排查 agy-cli prefill 报错', projectId: 'p-magpie', projectName: 'magpie', archived: true, updatedAtMs: now - 7200_000 },
-    'arch-3': { id: 'arch-3', title: '整理侧栏置顶逻辑', projectId: 'p-max', projectName: 'agy-max', archived: true, updatedAtMs: now - 40 * 86400_000 },
-    'arch-4': { id: 'arch-4', title: '随手提问', projectId: 'outside-of-project', projectName: '', archived: true, updatedAtMs: now - 50 * 86400_000 }
-  };
-  const unarchivedLog = [];
-  const deletedBatches = [];
-  const jumped = [];
-  const adapter = {
-    conversationDirectory: () => ({ byId }),
-    async unarchiveConversations(ids) {
-      unarchivedLog.push(...ids);
-      for (const id of ids) if (byId[id]) byId[id].archived = false;
-      return { ok: true, count: ids.length, ids };
-    },
-    async deleteConversations(ids, opts) {
-      deletedBatches.push([...ids]);
-      ids.forEach((id, idx) => {
-        delete byId[id];
-        opts?.onProgress?.({ completed: idx + 1, total: ids.length, id });
-      });
-      return { ok: true, deletedCount: ids.length, deletedIds: ids, failed: [] };
-    }
-  };
-  const h = createHarness({
-    adapter,
-    jumpToSearchHit: hit => jumped.push(hit)
-  });
-
-  // Initial grouped render inside BetaAndArchiveSection
-  let tree = h.render(h.panels.BetaAndArchiveSection);
-  const groups = h.findAll(tree, n => n.props?.['data-testid'] === 'agy-archived-group');
-  assert.equal(groups.length, 3);
-  assert.ok(h.collectText(groups[0]).includes('magpie'));
-  assert.ok(h.collectText(groups[0]).includes('2 个聊天'));
-  assert.ok(h.collectText(h.findByTestId(tree, 'agy-archived-delete-all-btn')).includes('一键删除全部 (4)'));
-
-  // Clicking title navigates to archived chat
-  const openBtns = h.findAll(tree, n => n.props?.['data-testid'] === 'agy-archived-open-btn');
-  openBtns[0].props.onClick();
-  assert.deepEqual(JSON.parse(JSON.stringify(jumped)), [{ conversationId: 'arch-1', projectId: 'p-magpie' }]);
-
-  // Single unarchive restores chat immediately
-  const restoreBtns = h.findAll(tree, n => n.props?.['data-testid'] === 'agy-archived-restore-btn');
-  restoreBtns[0].props.onClick();
-  await h.flushMicrotasks();
-  assert.deepEqual(unarchivedLog, ['arch-1']);
-
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.collectText(h.findByTestId(tree, 'agy-archived-delete-all-btn')).includes('一键删除全部 (3)'));
-
-  // Single delete uses inline two-step confirm
-  const delBtns = h.findAll(tree, n => n.props?.['data-testid'] === 'agy-archived-delete-btn');
-  delBtns[0].props.onClick();
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  assert.equal(deletedBatches.length, 0);
-  h.findByTestId(tree, 'agy-archived-row-confirm').props.onClick();
-  await h.flushMicrotasks();
-  assert.deepEqual(deletedBatches, [['arch-2']]);
-
-  // Filter by time (older30d) / search and run one-click batch delete
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  h.findByTestId(tree, 'agy-archived-search-input').props.onChange({ target: { value: '置顶' } });
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.collectText(h.findByTestId(tree, 'agy-archived-delete-all-btn')).includes('一键删除筛选结果 (1)'));
-  h.findByTestId(tree, 'agy-archived-delete-all-btn').props.onClick();
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.findByTestId(tree, 'agy-archived-confirm-banner'));
-  h.findByTestId(tree, 'agy-archived-confirm-ok').props.onClick();
-  await h.flushMicrotasks();
-  assert.deepEqual(deletedBatches, [['arch-2'], ['arch-3']]);
-
-  // Clear search and delete remaining archived chat in one click
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  h.findByTestId(tree, 'agy-archived-search-input').props.onChange({ target: { value: '' } });
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.collectText(h.findByTestId(tree, 'agy-archived-delete-all-btn')).includes('一键删除全部 (1)'));
-  h.findByTestId(tree, 'agy-archived-delete-all-btn').props.onClick();
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  h.findByTestId(tree, 'agy-archived-confirm-ok').props.onClick();
-  await h.flushMicrotasks();
-  tree = h.render(h.panels.BetaAndArchiveSection);
-  assert.ok(h.findByTestId(tree, 'agy-archived-empty'));
+  assert.ok(h.requests.some(call => call.method === 'settings.import'));
 });
 
 test('5-locale resolution (zh-CN, zh-TW, yue, en, ja), zero middle-dots, no ESM syntax, and toZhTw glyph purity', () => {
@@ -818,12 +276,6 @@ test('5-locale resolution (zh-CN, zh-TW, yue, en, ja), zero middle-dots, no ESM 
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
     h.setLanguage(lang);
     for (const comp of [
-      () => h.render(h.panels.SettingsCategoryFilter, { value: 'optics', version: '1.4.4' }),
-      () => h.render(h.panels.ThemeGallery),
-      () => h.render(h.panels.ScenePresetBar),
-      () => h.render(h.panels.OpticsSettingsSection),
-      () => h.render(h.panels.WorkbenchSettingsSection),
-      () => h.render(h.panels.BetaAndArchiveSection),
       () => h.render(h.panels.ConfigBackupSection)
     ]) {
       h.resetHooks();

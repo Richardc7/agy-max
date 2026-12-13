@@ -7,7 +7,6 @@ import {
   SCREENSHOT_ASSETS,
   SITE_CONTENT
 } from './content.mjs';
-import { MODULE_CATALOG } from '../packages/core/catalog.mjs';
 
 const esc = value =>
   String(value)
@@ -154,7 +153,10 @@ function renderBentoVisual(id, v) {
     </div>`;
 }
 
-export function renderPage({ locale, version, assetPrefix }) {
+// `plugins` are entries of the plugin repository's signed catalog.json; several builds of one plugin collapse to one card.
+export function renderPage({ locale, version, assetPrefix, plugins = [] }) {
+  const pluginCards = [...new Map((Array.isArray(plugins) ? plugins : []).filter(p => p && typeof p.id === 'string').map(p => [p.id, p])).values()]
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id));
   const c = SITE_CONTENT[locale];
   const logoSrc = `${assetPrefix}assets/logo.svg`;
   const shotsDir = `${assetPrefix}assets/images/${locale === 'en' ? 'en/' : ''}`;
@@ -264,21 +266,21 @@ export function renderPage({ locale, version, assetPrefix }) {
     )
     .join('');
 
-  // Module names and descriptions come from the plugin's own catalog so the site never drifts from the Modules tab.
+  // Plugin names and descriptions come from the published plugin catalog so the site never drifts from the plugin center.
   const catalogLang = isZh ? 'zh-CN' : 'en';
   const moduleGroupHtml = (defaultInstalled, title, badge) => `
       <div class="modules-group">
         <h3 class="modules-group-title">${esc(title)}</h3>
         <div class="modules-grid">
-          ${MODULE_CATALOG.filter(m => m.defaultInstalled === defaultInstalled)
+          ${pluginCards.filter(m => Boolean(m.defaultInstalled ?? m.recommended) === defaultInstalled)
             .map(
               m => `
           <article class="pillar-card module-card">
             <div class="module-top">
-              <h4>${esc(m.displayName[catalogLang])}</h4>
+              <h4>${esc(m.displayName?.[catalogLang] || m.displayName?.en || m.id)}</h4>
               <span class="${defaultInstalled ? 'badge-soft' : 'chip chip-accent'}">${esc(badge)}</span>
             </div>
-            <p>${esc(m.description[catalogLang])}</p>
+            <p>${esc(m.description?.[catalogLang] || m.description?.en || '')}</p>
           </article>`
             )
             .join('')}

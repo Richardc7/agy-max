@@ -9,20 +9,46 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import vm from 'node:vm';
-import {startNativeIntegration,declaredNativeNames,ensureLoopbackNoProxyEnv,isSwarmTarget,nativeSource,swarmI18nSource} from '../lib/native-host.mjs';
+import {startNativeIntegration,declaredNativeNames,ensureLoopbackNoProxyEnv,isSwarmTarget,nativeSource} from '../lib/native-host.mjs';
 import {createSettingsStore, DEFAULT_SETTINGS} from '../lib/settings.mjs';
 import {createModuleRegistry} from '../packages/core/module-registry.mjs';
 import {fakeGithub,makeSigner,pluginBundle,release} from './helpers/plugin-fixtures.mjs';
 
 // A stand-in i18n plugin: Swarm localization only needs its window script.
-function i18nFixture(dir) {
-  const pluginDir = join(dir, 'i18n-plugin');
+// A small fixture plugin that contributes one extra (iframe) target through the generic hook.
+function extraTargetFixture(dir) {
+  const pluginDir = join(dir, 'extra-target-plugin');
   fs.mkdirSync(pluginDir, { recursive: true });
-  writeFileSync(join(pluginDir, 'module.json'), JSON.stringify({ id: 'i18n', version: '2.0.0', coreApi: 2 }));
-  writeFileSync(join(pluginDir, 'native-i18n.js'), 'globalThis.__agyLocalization={apply(){},dispose(){}};');
+  writeFileSync(join(pluginDir, 'module.json'), JSON.stringify({ id: 'extra-target', version: '1.0.0', coreApi: 4, serverEntry: './service.mjs' }));
+  writeFileSync(join(pluginDir, 'service.mjs'), `
+export function registerModule(bus) {
+  bus.on('window.extraTargets', 'extra-target', (list = []) => {
+    list.push({
+      match: target => target?.type === 'iframe' && /^plugin:\\/\\/swarm--swarm_board-/i.test(target?.url || ''),
+      attach: async (client, { settings }) => {
+        let scriptId = '';
+        const source = 'globalThis.__extraTarget=' + JSON.stringify(settings.language || '');
+        try {
+          await client.send('Page.enable');
+          scriptId = (await client.send('Page.addScriptToEvaluateOnNewDocument', { source }))?.identifier || '';
+        } catch {}
+        await client.send('Runtime.evaluate', { expression: source });
+        return {
+          sync: current => client.send('Runtime.evaluate', { expression: 'globalThis.__extraTarget=' + JSON.stringify(current.language || '') }),
+          dispose: async () => {
+            try { if (scriptId) await client.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptId }); } catch {}
+            await client.send('Runtime.evaluate', { expression: 'globalThis.__extraTarget=null' });
+          }
+        };
+      }
+    });
+    return list;
+  });
+}
+`);
   return {
-    ensureInitialized() { return { installed: ['i18n'] }; }, syncIntegrations() {}, activeIds: () => ['i18n'], isActive: id => id === 'i18n',
-    moduleDir: id => id === 'i18n' ? pluginDir : '', moduleManifest: () => null, listModules: () => []
+    ensureInitialized() { return { installed: ['extra-target'] }; }, syncIntegrations() {}, activeIds: () => ['extra-target'], isActive: id => id === 'extra-target',
+    moduleDir: id => id === 'extra-target' ? pluginDir : '', moduleManifest: () => null, listModules: () => [{ id: 'extra-target', active: true }]
   };
 }
 
@@ -141,15 +167,12 @@ test('onMissingDebugPort triggers on missing/refused port before connection, ign
   }
 });
 
-test('isSwarmTarget and startNativeIntegration localize Swarm plugin iframes and dispose cleanly', async () => {
+test('isSwarmTarget and startNativeIntegration attach plugin-declared extra targets and dispose cleanly', async () => {
   assert.equal(isSwarmTarget({ type: 'iframe', url: 'plugin://swarm--swarm_board-123/index.html' }), true);
   assert.equal(isSwarmTarget({ type: 'page', url: 'plugin://swarm--swarm_board-123/index.html' }), false);
   assert.equal(isSwarmTarget({ type: 'iframe', url: 'https://127.0.0.1:5000/c/a' }), false);
-  const dir = mkdtempSync(join(tmpdir(), 'agy-swarm-i18n-'));
-  const fixture = i18nFixture(dir);
-  const src = swarmI18nSource({ enabled: true, language: 'zh-TW' }, { resolveModuleDir: id => fixture.moduleDir(id) });
-  assert.doesNotThrow(() => new Function(src));
-  assert.ok(src.includes('"language":"zh-TW"'));
+  const dir = mkdtempSync(join(tmpdir(), 'agy-extra-target-'));
+  const fixture = extraTargetFixture(dir);
 
   const portFile = join(dir, 'port');
   writeFileSync(portFile, '12345\n');
@@ -175,15 +198,16 @@ test('isSwarmTarget and startNativeIntegration localize Swarm plugin iframes and
         async send(method, params) {
           swarmClientCalls.push({ method, params });
           if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'swarm-script-1' };
-          return { result: { value: { ready: true, lang: 'zh-CN' } } };
+          return { result: { value: true } };
         }
       })
     });
     await stop.ready;
-    assert.ok(swarmClientCalls.some(c => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('__agyLocalization')));
+    await stop.check();
+    assert.ok(swarmClientCalls.some(c => c.method === 'Runtime.evaluate' && String(c.params?.expression || '').includes('__extraTarget')));
     await stop();
     assert.equal(swarmClosed, true);
-    assert.ok(swarmClientCalls.some(c => c.method === 'Runtime.evaluate' && c.params?.expression === 'globalThis.__agyLocalization?.dispose()'));
+    assert.ok(swarmClientCalls.some(c => c.method === 'Runtime.evaluate' && c.params?.expression === 'globalThis.__extraTarget=null'));
     assert.ok(swarmClientCalls.some(c => c.method === 'Page.removeScriptToEvaluateOnNewDocument' && c.params?.identifier === 'swarm-script-1'));
   } finally {
     globalThis.fetch = originalFetch;
@@ -204,13 +228,24 @@ test('native-host unpacks isolated RPC envelopes without id/method collision and
       { id: 'win-1', type: 'page', title: 'Local - Antigravity', url: 'https://127.0.0.1:5005/c/a', webSocketDebuggerUrl: 'ws://127.0.0.1:12345/devtools/page/win-1' }
     ]
   });
+  // `state` belongs to the chat-flow plugin now; this fixture plugin answers it the same way.
+  const chatFlowDir = join(dir, 'chat-flow-plugin');
+  fs.mkdirSync(chatFlowDir, { recursive: true });
+  writeFileSync(join(chatFlowDir, 'module.json'), JSON.stringify({ id: 'chat-flow', version: '1.0.0', coreApi: 4, serverEntry: './service.mjs' }));
+  writeFileSync(join(chatFlowDir, 'service.mjs'), `
+export function registerModule(bus, ctx) {
+  bus.registerRpc('chat-flow', 'state', request => ({
+    ...ctx.parseSessionData(request.conversationId, { includeSessions: false, strict: true }),
+    costUsd: 0
+  }));
+}
+`);
   let stop;
   try {
     stop = startNativeIntegration({
       portFile,
       dataDir: join(dir, 'data'),
-      // `state` is answered while chat-flow is active; no plugin code is needed for that.
-      moduleRegistryOverride: { ensureInitialized: () => ({ installed: ['chat-flow'] }), syncIntegrations() {}, activeIds: () => ['chat-flow'], isActive: id => id === 'chat-flow', moduleDir: () => '', moduleManifest: () => null, listModules: () => [] },
+      moduleRegistryOverride: { ensureInitialized: () => ({ installed: ['chat-flow'] }), syncIntegrations() {}, activeIds: () => ['chat-flow'], isActive: id => id === 'chat-flow', moduleDir: id => id === 'chat-flow' ? chatFlowDir : '', moduleManifest: () => null, listModules: () => [{ id: 'chat-flow', active: true }] },
       parseSessionData: id => { parseCalls.push(id); return { conversationId: id, requests: [], turns: [] }; },
       onStatus: () => {},
       discover: async () => [],
@@ -223,7 +258,7 @@ test('native-host unpacks isolated RPC envelopes without id/method collision and
           if (method === 'Runtime.evaluate') {
             const expr = String(params?.expression || '');
             if (expr.includes('navigator.userAgent')) {
-              return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.35.0', isHub: true, sshKind: '', sshHost: '', title: 'Local - Antigravity' } } };
+              return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.35.0', isHub: true, title: 'Local - Antigravity' } } };
             }
             if (expr === 'globalThis') {
               return { result: { objectId: `global-${params?.contextId || 0}` } };
@@ -318,7 +353,12 @@ test('module RPC replies finish before recovery can reload, and chat-flow state 
   // Stand-in plugins: chat-flow keeps a goal per conversation and reports it through the state hook.
   const chatFlow = pluginBundle(signer, 'chat-flow', '2.0.0', { 'service.mjs': `
 const goals = new Map();
-export async function registerModule(bus) {
+export async function registerModule(bus, ctx) {
+  bus.registerRpc('chat-flow', 'state', async req => {
+    const parsed = ctx.parseSessionData(req.conversationId, { includeSessions: false, strict: true });
+    const enriched = await bus.runAsync('state.enrich', { goal: null }, { parsed, conversationId: req.conversationId, execution: req.execution, curSettings: ctx.settings.get() });
+    return { ...parsed, goal: enriched?.goal ?? null, settings: ctx.settings.get(), costUsd: 0 };
+  });
   bus.registerRpc('chat-flow', 'goal.save', req => { goals.set(req.conversationId, { activeAfterStepIndex: req.currentStepIndex }); return { ok: true }; });
   bus.on('state.enrich', 'chat-flow', (state, { conversationId }) => ({ ...state, goal: goals.get(conversationId) || null }));
   bus.onUnload('chat-flow', () => goals.clear());
@@ -331,7 +371,7 @@ export async function registerModule(bus) {
     pluginsUrl: 'https://github.com/test/agy-max-plugins', fetcher, trustedKeys: signer.keys
   });
   await registry.installMany(['telemetry', 'chat-flow']);
-  settings.set({ contextRing: false });
+  settings.set({ multiAccount: false });
   const origin = 'https://127.0.0.1:5005';
   const target = { id: 'hub', type: 'page', title: 'Antigravity', url: `${origin}/c/test`, webSocketDebuggerUrl: 'ws://127.0.0.1:12345/devtools/page/hub' };
   const originalFetch = globalThis.fetch;
@@ -378,7 +418,7 @@ export async function registerModule(bus) {
     events.length = 0;
     const uninstall = rpc(1, 'modules.uninstall', { id: 'telemetry', purgeData: true });
     await responding.promise;
-    assert.equal(replies.get(1).settings.contextRing, true);
+    assert.equal(replies.get(1).settings.multiAccount, false);
     await stop.check();
     assert.deepEqual(events, []);
 
@@ -455,7 +495,10 @@ test('native build hash includes helpers and bindings while ignoring window data
     fs.readFileSync = originalRead;
     syncBuiltinESMExports();
   }
-  assert.equal(hash('https://localhost:6000', ['NewNativeName'], { priorityState: { open: true } }), initial);
+  assert.equal(hash('https://localhost:6000', ['NewNativeName'], { initialGlobals: { __agyInitialPriorityState: { open: true } } }), initial);
+  const withGlobals = nativeSource(origin, [], { initialGlobals: { __agyInitialPriorityState: { open: true }, 'bad-name': 1 } });
+  assert.ok(withGlobals.includes('globalThis.__agyInitialPriorityState={"open":true};'));
+  assert.ok(!withGlobals.includes('bad-name'), 'only plain identifiers are injected as globals');
 });
 
 test('mounts a healthy window while another initializes, closes failed sockets, and retains partial diagnostics', async () => {
@@ -600,6 +643,26 @@ test('CDP discovery and real WebSocket upgrades bypass NODE_USE_ENV_PROXY and HT
   }
 });
 
+// A fixture plugin classifies the window as remote, the way the SSH host plugin does in production.
+function remoteClassifyFixture(dir, enabled) {
+  if (!enabled) return null;
+  const pluginDir = join(dir, 'remote-test-plugin');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(join(pluginDir, 'module.json'), JSON.stringify({ id: 'remote-test', version: '1.0.0', coreApi: 4, serverEntry: './service.mjs' }));
+  writeFileSync(join(pluginDir, 'service.mjs'), `
+export function registerModule(bus) {
+  bus.on('window.classify', 'remote-test', async (current, { evaluate }) => {
+    const remote = await evaluate('window.__testRemote').catch(() => null);
+    return remote ? { kind: 'ssh', host: 'box', remote: true } : current;
+  });
+}
+`);
+  return {
+    ensureInitialized() { return { installed: ['remote-test'] }; }, syncIntegrations() {}, activeIds: () => ['remote-test'], isActive: id => id === 'remote-test',
+    moduleDir: id => id === 'remote-test' ? pluginDir : '', moduleManifest: () => null, listModules: () => [{ id: 'remote-test', active: true }]
+  };
+}
+
 function startUnwrapWindow(dir, { failReloads = 0, ssh = false, wrappedReloads = 0 } = {}) {
   const portFile = join(dir, 'port');
   writeFileSync(portFile, '12345\n');
@@ -611,6 +674,7 @@ function startUnwrapWindow(dir, { failReloads = 0, ssh = false, wrappedReloads =
   const page = { reloads: [], unwrapped: false, compatErr: 'Antigravity compatibility: HC (missing); IC (missing)', bootPending: false };
   const stop = startNativeIntegration({
     portFile, dataDir: join(dir, 'data'), onStatus() {}, discover: async () => ['kS'], wsl: false,
+    moduleRegistryOverride: remoteClassifyFixture(dir, ssh),
     connect: async () => ({
       onEvent() {},
       socket: { addEventListener() {}, close() {} },
@@ -638,8 +702,11 @@ function startUnwrapWindow(dir, { failReloads = 0, ssh = false, wrappedReloads =
           if (expr.includes('clientVersion:navigator.userAgent')) {
             return { result: { value: { version: '1.4.7', healthy: false, mounted: 0, compatibilityError: page.compatErr, bootPending: page.bootPending, clientVersion: '2.39.0' } } };
           }
+          if (expr === 'window.__testRemote') {
+            return { result: { value: ssh } };
+          }
           if (expr.includes('navigator.userAgent')) {
-            return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.39.0', isHub: true, sshKind: ssh ? 'ssh' : '', sshHost: ssh ? 'box' : '', title: 'Antigravity' } } };
+            return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.39.0', isHub: true, title: 'Antigravity' } } };
           }
           if (expr.includes('__agyWorkbenchUnwrapped')) {
             if (page.compatErr.startsWith('Antigravity compatibility:') && !page.unwrapped) {

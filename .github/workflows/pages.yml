@@ -38,8 +38,11 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
+      - name: Fetch plugin catalog
+        run: curl -fsSL --retry 3 -o "$RUNNER_TEMP/plugins-catalog.json" https://github.com/wangbingnan136/agy-max-plugins/releases/latest/download/catalog.json
+
       - name: Build static site
-        run: node scripts/build-site.mjs dist/site
+        run: node scripts/build-site.mjs dist/site --plugins-catalog "$RUNNER_TEMP/plugins-catalog.json"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
