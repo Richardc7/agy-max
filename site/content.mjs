@@ -42,7 +42,7 @@ export const SITE_CONTENT = {
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: "v1.5.3 把「统计与额度」的全部界面搬进插件：核心只保留通用接入位置，界面和功能保持不变；插件接口升到 3 并兼容 2。",
+      lead: "v1.6.0 升级至 Plugin API 4（核心彻底插件无关，全部 11 款插件自动换装 v3.0.0），新增内置顶栏「手机连接」页签，并将「设置」升级为在线「插件市场」。",
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.5.3 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.5.3.md` },
+        { label: 'v1.6.0 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.6.0.md` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.5.3',
+          version: 'v1.6.0',
           tag: '最新',
+          title: '核心彻底插件无关（API 4）、内置手机连接与在线插件市场',
+          highlights: [
+            '插件接口升至 API 4：核心移除全部外部插件清单、默认设置和界面代码，后续新增或更新插件只需改动 agy-max-plugins；升级重开后已装插件自动切换为 v3.0.0 签名包，旧版核心的 API 2/3 兼容包照常保留。',
+            '内置顶栏「手机连接」核心模块（感谢 @ZhuAndiliba 在 PR #149 的贡献）：无需额外安装即可在顶栏开启配对管理会话与文件，并加固并发锁、工作区绑定与全套 CodeQL 静态安全检查。',
+            '原「设置」升级为在线「插件市场」：顶部统一工作栏支持在线搜索、目录刷新与一键安装，左侧紧凑目录配右侧实时设置与预览，并修复离线合集被旧线上缓存遮挡的问题。'
+          ]
+        },
+        {
+          version: 'v1.5.3',
+          tag: '',
           title: '统计插件接管自己的界面，插件接口 3',
           highlights: [
             '概览看板、额度与价格页、统计设置、输入框下方的上下文/缓存/速度/额度/卡住提示，以及缓存保温、自动压缩、报错解释等行为都从核心搬进统计插件；界面和功能保持不变，已在真实窗口逐项截图核对。',
@@ -531,7 +541,7 @@ export const SITE_CONTENT = {
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: "v1.5.3 moves the whole Telemetry & Quota UI into its plugin: the core keeps only generic mount points and nothing you see changes. Plugin API 3 stays compatible with API 2.",
+      lead: "v1.6.0 upgrades to Plugin API 4 (a fully plugin-agnostic core with auto-upgrading v3.0.0 plugins), adds a built-in top-bar Mobile Link tab, and redesigns Settings into an online Plugin Marketplace.",
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -766,7 +776,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.5.3 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.5.3.md#english` },
+        { label: 'Full v1.6.0 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.6.0.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -777,8 +787,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.5.3',
+          version: 'v1.6.0',
           tag: 'Latest',
+          title: 'Plugin-agnostic core (API 4), built-in Mobile Link & online Plugin Marketplace',
+          highlights: [
+            'Plugin API 4 removes hardcoded plugin catalogs, settings and UI from the core so plugin updates only touch agy-max-plugins; installed plugins auto-upgrade to signed v3.0.0 builds after reopening while API 2/3 builds stay available for older cores.',
+            'Built-in top-bar Mobile Link tab (thanks to @ZhuAndiliba for PR #149) pairs with mobile clients directly from core, hardened with concurrency-safe locks, safer project binding and full CodeQL security fixes.',
+            'Settings is redesigned as an online Plugin Marketplace with unified search, live catalog refresh, one-click installs, compact directory + live inspector, and fixes for offline collection listing and API 4 host UI primitives.'
+          ]
+        },
+        {
+          version: 'v1.5.3',
+          tag: '',
           title: 'Telemetry owns its UI, plugin API 3',
           highlights: [
             'The dashboard, quota and pricing pages, telemetry settings, the composer context/cache/speed/quota/stall indicators, and keep-alive, auto-compact and error explanations moved from the core into the Telemetry plugin; nothing you see changes, verified screen by screen in a live window.',
