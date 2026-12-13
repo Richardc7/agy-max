@@ -11,7 +11,7 @@ import { createSettingsStore, DEFAULT_SETTINGS, registerPluginSettings } from '.
 import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
 import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
-import { extractReplySuggestions } from '../lib/mobile-link/session-bridge.mjs';
+import { createSessionBridge, extractReplySuggestions, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
 import { registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
 import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
 
@@ -192,4 +192,119 @@ test('built-in mobile-client and mobile-link UI run cleanly on API 4 core withou
   ctrl.dispose();
   ctx.__agyMobileAdapter.dispose();
   ctx.__agyNativeAdapter.dispose();
+});
+
+test('completed subagents are never hoisted or pinned to session tail while running subagents stay visible', async () => {
+  // 1. Compacted-out subagents (no in-place swarm(add) step): only running ones append to tail
+  const compactedSteps = [
+    { stepIndex: 10, type: 'user', text: 'Latest question', status: 'done' },
+    { stepIndex: 11, type: 'assistant', text: 'Latest answer', status: 'done' }
+  ];
+  const subagents = [
+    { id: 'sub-old-done', name: 'transport', status: 'done', startedAtMs: 1_780_000_000_000, toolCount: 241 },
+    { id: 'sub-old-err', name: 'bridge', status: 'error', startedAtMs: 1_780_000_001_000, toolCount: 12 },
+    { id: 'sub-active', name: 'verifier', status: 'running', startedAtMs: 1_780_000_002_000, toolCount: 3 }
+  ];
+  const itemsCompacted = stepsToChatItems(compactedSteps, { subagents, live: false });
+  const tailAgentIds = itemsCompacted.filter(it => it.t === 'agent').map(it => it.id);
+  assert.deepEqual(tailAgentIds, ['sub-active'], 'only running compacted-out subagent should append to tail');
+
+  // 2. In-place completed subagent inside current steps still renders at its timeline position
+  const inPlaceSteps = [
+    { stepIndex: 0, type: 'user', text: 'Start swarm', status: 'done' },
+    { stepIndex: 1, type: 'tool', toolName: 'swarm', status: 'done', args: { action: 'add', name: 'transport' }, result: 'added transport' },
+    { stepIndex: 2, type: 'assistant', text: 'All done', status: 'done' }
+  ];
+  const itemsInPlace = stepsToChatItems(inPlaceSteps, {
+    subagents: [{ id: 'sub-old-done', name: 'transport', status: 'done', startedAtMs: 1_780_000_000_000, toolCount: 241 }],
+    live: false
+  });
+  const inPlaceTypes = itemsInPlace.map(it => (it.t === 'agent' ? `agent:${it.id}:${it.status}` : it.t));
+  assert.deepEqual(inPlaceTypes, ['user', 'agent:sub-old-done:succeeded', 'text']);
+
+  // 3. Windowed open + mid-follow completion transition + clean reopen
+  let activeRunning = true;
+  const mockMobileAdapter = {
+    active: true,
+    mobileListWorkspace: () => ({
+      ok: true,
+      projects: [{ id: 'p-1', name: 'demo', folderUri: 'file:///tmp/demo', path: '/tmp/demo' }],
+      conversations: [{ id: 'c-hoist', projectId: 'p-1', title: 'Hoist Check', updatedAtMs: 1_780_000_100_000, status: 'idle' }],
+      models: []
+    }),
+    mobileReadSession: async () => ({
+      ok: true,
+      cascadeId: 'c-hoist',
+      steps: [
+        { stepIndex: 0, type: 'user', text: 'Turn 1', status: 'done' },
+        { stepIndex: 1, type: 'tool', toolName: 'swarm', status: 'done', args: { action: 'add', name: 'oldworker' }, result: 'added' },
+        { stepIndex: 2, type: 'tool', toolName: 'swarm', status: 'done', args: { action: 'add', name: 'liveworker' }, result: 'added' },
+        { stepIndex: 3, type: 'user', text: 'Turn 2', status: 'done' },
+        { stepIndex: 4, type: 'assistant', text: 'Reply 2', status: 'done' },
+        { stepIndex: 5, type: 'user', text: 'Turn 3', status: 'done' },
+        { stepIndex: 6, type: 'assistant', text: 'Reply 3', status: 'done' }
+      ],
+      live: { running: false, waiting: false },
+      subagents: [
+        { id: 'sub-old', name: 'oldworker', status: 'done', startedAtMs: 1_780_000_000_000 },
+        { id: 'sub-live', name: 'liveworker', status: activeRunning ? 'running' : 'done', startedAtMs: 1_780_000_005_000 }
+      ]
+    }),
+    mobileReadSubagents: async (_cid, { ids = [] } = {}) => ({
+      ok: true,
+      cascadeId: 'c-hoist',
+      subagents: [
+        { id: 'sub-old', name: 'oldworker', status: 'done', startedAtMs: 1_780_000_000_000, steps: [] },
+        { id: 'sub-live', name: 'liveworker', status: activeRunning ? 'running' : 'done', startedAtMs: 1_780_000_005_000, steps: [] }
+      ].filter(s => !ids.length || ids.includes(s.id))
+    })
+  };
+
+  const emitted = [];
+  const fakePeer = {
+    remote: 'phone-hoist',
+    emit: async (ev, data) => { emitted.push({ ev, data }); },
+    onEvent: () => () => {},
+    onClose: () => () => {}
+  };
+  const bridge = createSessionBridge({
+    ctx: {
+      hubWindows: {
+        list: () => [{ targetId: 'win-h', open: true, connected: true }],
+        evalIn: async (_tid, expr) => new Function('globalThis', `return (${expr});`)({
+          __agyNativeAdapter: { active: true },
+          __agyMobileAdapter: mockMobileAdapter
+        })
+      }
+    },
+    statePollMs: 0,
+    sessionPollMs: 25,
+    subagentActivePollMs: 20,
+    subagentIdlePollMs: 20,
+    subagentInitialWaitMs: 500
+  });
+  bridge.attachPeer(fakePeer, { acks: false });
+  try {
+    await bridge.handleRpc(fakePeer, 'state', {});
+    // Window of 4 shows only Turn 2/3 tail; old completed sub-old must NOT be hoisted, live sub-live MUST be hoisted
+    const opened = await bridge.handleRpc(fakePeer, 'open', { session: 'c-hoist', window: 4 });
+    const openAgents = opened.items.filter(it => it.t === 'agent').map(it => `${it.id}:${it.status}`);
+    assert.deepEqual(openAgents, ['sub-live:running'], 'windowed open should hoist only running subagents');
+
+    // When sub-live finishes mid-follow, it remains visible as done without vanishing abruptly
+    activeRunning = false;
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const latestUpdate = [...emitted].reverse().find(e => e.ev === 'session' && Array.isArray(e.data?.items));
+    assert.ok(latestUpdate, 'expected follow update when subagent finishes');
+    const finishedAgent = latestUpdate.data.items.find(it => it.t === 'agent' && it.id === 'sub-live');
+    assert.equal(finishedAgent?.status, 'succeeded', 'hoisted subagent finishing mid-follow should transition to succeeded in place');
+
+    // Reopening the session later starts a fresh follow: neither completed subagent is hoisted to the tail
+    await bridge.handleRpc(fakePeer, 'close', { session: 'c-hoist' });
+    const reopened = await bridge.handleRpc(fakePeer, 'open', { session: 'c-hoist', window: 4 });
+    const reopenAgents = reopened.items.filter(it => it.t === 'agent');
+    assert.deepEqual(reopenAgents, [], 'reopening session must not pin completed subagents to the tail');
+  } finally {
+    bridge.dispose();
+  }
 });
