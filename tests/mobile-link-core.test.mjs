@@ -11,6 +11,7 @@ import { createSettingsStore, DEFAULT_SETTINGS, registerPluginSettings } from '.
 import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
 import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
+import { extractReplySuggestions } from '../lib/mobile-link/session-bridge.mjs';
 import { registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
 import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
 
@@ -49,11 +50,27 @@ test('built-in mobile-link persists pairing and temp files strictly under module
       rmSync(legacyDir, { recursive: true, force: true });
     }
 
-    // 3. File bridge uses module_data/mobile-link/uploads and downloads-tmp
+    // 3. File bridge uses module_data/mobile-link/uploads and downloads-tmp and writes private 0600 uploads
     const fb = createFileBridge({ dataDir, getProjectRoute: () => null });
     assert.equal(fb.uploadBaseDir, join(dataDir, 'module_data', 'mobile-link', 'uploads'));
     assert.equal(fb.downloadTmpBaseDir, join(dataDir, 'module_data', 'mobile-link', 'downloads-tmp'));
+    const up = await fb.upload({ name: 'note.txt', data: Buffer.from('hello').toString('base64') });
+    assert.equal(existsSync(up.path), true);
+    assert.ok(up.path.startsWith(join(dataDir, 'module_data', 'mobile-link', 'uploads')));
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(up.path).mode & 0o777, 0o600);
+    }
     fb.dispose();
+
+    // 4. Linear-time legacy reply_suggestion parser handles valid blocks and ReDoS inputs safely
+    const parsed = extractReplySuggestions('Done.\n<reply_suggestion>Run tests</reply_suggestion>\n<reply_suggestion>Ship it</reply_suggestion>\n');
+    assert.equal(parsed.text, 'Done.');
+    assert.deepEqual(parsed.suggest, ['Run tests', 'Ship it']);
+    const t0 = Date.now();
+    const adversarial = '<reply_suggestion>' + '</reply_suggestion><reply_suggestion>'.repeat(2000) + 'tail';
+    const advRes = extractReplySuggestions(adversarial);
+    assert.ok(Date.now() - t0 < 200, 'linear parser must not backtrack on adversarial reply_suggestion input');
+    assert.equal(advRes.suggest.length, 0);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
