@@ -868,3 +868,123 @@ test('adapter.extend installs plugin methods and the request pipeline runs order
   adapter.dispose();
   assert.equal(adapter.active, false);
 });
+
+test('conversations.create binds projectEnvConfig cleanly without sweeping globalThis, and kit locks/internal requests are concurrency-safe', async () => {
+  const startCalls = [];
+  const annCalls = [];
+  let nextError = null;
+  let globalTrapTouched = false;
+  const svc = {
+    forkConversation: async () => ({}),
+    startCascade: async req => {
+      startCalls.push(req);
+      if (nextError) {
+        const err = nextError;
+        nextError = null;
+        throw err;
+      }
+      return { cascadeId: req.cascadeId, projectEnvInfo: { workspaceUris: ['file:///tmp/alpha'] } };
+    },
+    updateConversationAnnotations: async req => {
+      annCalls.push(req);
+      return {};
+    }
+  };
+  const fakeStore = {
+    getState: () => ({
+      sidebarProjects: {
+        projects: [{ id: 'proj-alpha', name: 'alpha', folderUris: ['file:///tmp/alpha'] }]
+      }
+    }),
+    dispatch: () => {}
+  };
+  const rootEl = {
+    '__reactFiber$1': {
+      tag: 10,
+      memoizedProps: { value: svc },
+      return: { tag: 10, memoizedProps: { value: { store: fakeStore } }, return: null }
+    }
+  };
+  const pecSchema = { typeName: 'exa.language_server_pb.ProjectEnvironmentConfig', fields: [] };
+  const context = vm.createContext({
+    document: { querySelector: () => rootEl, querySelectorAll: () => [] },
+    __agyNativeBindings: { I: { CascadeConfigSchema: {}, ProjectEnvironmentConfigSchema: pecSchema } },
+    I: { CascadeConfigSchema: {}, ProjectEnvironmentConfigSchema: pecSchema },
+    tc: (_, v) => v,
+    Wb: (schema, v) => ({ ...v, __schema: schema?.typeName || '' })
+  });
+  Object.defineProperty(context, '__unrelatedTrap', {
+    enumerable: false,
+    configurable: true,
+    get() { globalTrapTouched = true; return {}; }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1. folderUri reverse-maps to project UUID and sends projectEnvConfig without scanning globalThis
+  const created = await adapter.conversations.create({ folderUri: 'file:///tmp/alpha', title: 'Hello' });
+  assert.equal(created.ok, true);
+  assert.equal(created.projectId, 'proj-alpha');
+  assert.equal(startCalls[0].projectEnvConfig?.projectId, 'proj-alpha');
+  assert.equal(startCalls[0].projectEnvConfig?.__schema, 'exa.language_server_pb.ProjectEnvironmentConfig');
+  assert.equal(annCalls.length, 1);
+  assert.equal(globalTrapTouched, false, 'resolveProjectEnvConfigSchema must not sweep globalThis');
+
+  // 2. Sentinel projectIds strip cleanly
+  const loose = await adapter.conversations.create({ projectId: 'outside-of-project' });
+  assert.equal(loose.projectId, '');
+  assert.equal(startCalls[1].projectEnvConfig, undefined);
+
+  // 3. Legacy server error falls back to workspaceUris with a fresh cascadeId
+  nextError = new Error('legacy server rejects projectEnvConfig');
+  const fallback = await adapter.conversations.create({ projectId: 'proj-alpha' });
+  assert.equal(fallback.ok, true);
+  const failedCall = startCalls[startCalls.length - 2];
+  const retryCall = startCalls[startCalls.length - 1];
+  assert.notEqual(retryCall.cascadeId, failedCall.cascadeId, 'fallback retry must use a fresh cascadeId');
+  assert.deepEqual(JSON.parse(JSON.stringify(retryCall.workspaceUris)), ['file:///tmp/alpha']);
+
+  // 4. Auth/network errors must NOT blindly retry startCascade
+  const countBeforeAuthErr = startCalls.length;
+  nextError = new Error('401 unauthorized');
+  await assert.rejects(() => adapter.conversations.create({ projectId: 'proj-alpha' }), /401 unauthorized/);
+  assert.equal(startCalls.length, countBeforeAuthErr + 1);
+
+  // 5. Concurrent withInternalRequest calls for distinct cascadeIds never clobber each other
+  let releaseA;
+  const gateA = new Promise(r => { releaseA = r; });
+  const pA = adapter.kit.withInternalRequest('cid-a', async () => {
+    assert.equal(adapter.kit.isInternalRequest('cid-a'), true);
+    await gateA;
+    assert.equal(adapter.kit.isInternalRequest('cid-a'), true, 'cid-a stays active after cid-b finishes');
+    return 'A';
+  });
+  const resB = await adapter.kit.withInternalRequest('cid-b', async () => {
+    assert.equal(adapter.kit.isInternalRequest('cid-a'), true);
+    assert.equal(adapter.kit.isInternalRequest('cid-b'), true);
+    return 'B';
+  });
+  assert.equal(resB, 'B');
+  assert.equal(adapter.kit.isInternalRequest('cid-b'), false);
+  assert.equal(adapter.kit.isInternalRequest('cid-a'), true);
+  releaseA();
+  assert.equal(await pA, 'A');
+  assert.equal(adapter.kit.isInternalRequest('cid-a'), false);
+  await assert.rejects(() => adapter.kit.withInternalRequest('cid-err', async () => { throw new Error('boom'); }), /boom/);
+  assert.equal(adapter.kit.isInternalRequest('cid-err'), false);
+
+  // 6. acquireConversationLock is atomic, one-shot, and exposes no mutable Set
+  assert.equal(adapter.pluginPrimitives, undefined, 'no raw pluginPrimitives bag on adapter');
+  const unlock = adapter.kit.acquireConversationLock('cid-lock');
+  assert.equal(typeof unlock, 'function');
+  assert.equal(adapter.kit.acquireConversationLock('cid-lock'), null, 'second concurrent acquire fails cleanly');
+  assert.equal(adapter.kit.isConversationBusy('cid-lock'), true);
+  unlock();
+  unlock(); // idempotent
+  assert.equal(adapter.kit.isConversationBusy('cid-lock'), false);
+  const unlock2 = adapter.kit.acquireConversationLock('cid-lock');
+  assert.equal(typeof unlock2, 'function');
+  unlock2();
+
+  adapter.dispose();
+});
