@@ -1,0 +1,195 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+import { createHookBus } from '../packages/core/hook-bus.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS, registerPluginSettings } from '../lib/settings.mjs';
+import { nativeSource } from '../lib/native-host.mjs';
+import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
+import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
+import { extractReplySuggestions } from '../lib/mobile-link/session-bridge.mjs';
+import { registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
+import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('built-in mobile-link persists pairing and temp files strictly under module_data/mobile-link and migrates legacy file', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mobile-core-'));
+  try {
+    // 1. Fresh pairing writes strictly to module_data/mobile-link/mobile-link.json
+    const p1 = createPairingManager({ dataDir });
+    p1.load();
+    assert.equal(existsSync(join(dataDir, 'mobile-link.json')), false);
+    assert.equal(existsSync(join(dataDir, 'module_data', 'mobile-link', 'mobile-link.json')), false);
+    p1.ensurePersisted();
+    const targetPath = join(dataDir, 'module_data', 'mobile-link', 'mobile-link.json');
+    assert.equal(existsSync(targetPath), true);
+    assert.equal(existsSync(join(dataDir, 'mobile-link.json')), false, 'must not pollute root dataDir');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(targetPath).mode & 0o777, 0o600);
+    }
+    const id1 = p1.getIdentity().id;
+    p1.dispose();
+
+    // 2. Legacy dataDir/mobile-link.json migrates smoothly when new path is absent
+    const legacyDir = mkdtempSync(join(tmpdir(), 'agy-mobile-legacy-'));
+    try {
+      const legacyPayload = readFileSync(targetPath, 'utf8');
+      writeFileSync(join(legacyDir, 'mobile-link.json'), legacyPayload, { mode: 0o600 });
+      const p2 = createPairingManager({ dataDir: legacyDir });
+      p2.load();
+      assert.equal(p2.getIdentity().id, id1, 'identity recovered from legacy root file');
+      p2.updateConfig({ mobileLinkDeviceName: 'Migrated Mac' });
+      assert.equal(existsSync(join(legacyDir, 'module_data', 'mobile-link', 'mobile-link.json')), true);
+      p2.dispose();
+    } finally {
+      rmSync(legacyDir, { recursive: true, force: true });
+    }
+
+    // 3. File bridge uses module_data/mobile-link/uploads and downloads-tmp and writes private 0600 uploads
+    const fb = createFileBridge({ dataDir, getProjectRoute: () => null });
+    assert.equal(fb.uploadBaseDir, join(dataDir, 'module_data', 'mobile-link', 'uploads'));
+    assert.equal(fb.downloadTmpBaseDir, join(dataDir, 'module_data', 'mobile-link', 'downloads-tmp'));
+    const up = await fb.upload({ name: 'note.txt', data: Buffer.from('hello').toString('base64') });
+    assert.equal(existsSync(up.path), true);
+    assert.ok(up.path.startsWith(join(dataDir, 'module_data', 'mobile-link', 'uploads')));
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(up.path).mode & 0o777, 0o600);
+    }
+    fb.dispose();
+
+    // 4. Linear-time legacy reply_suggestion parser handles valid blocks and ReDoS inputs safely
+    const parsed = extractReplySuggestions('Done.\n<reply_suggestion>Run tests</reply_suggestion>\n<reply_suggestion>Ship it</reply_suggestion>\n');
+    assert.equal(parsed.text, 'Done.');
+    assert.deepEqual(parsed.suggest, ['Run tests', 'Ship it']);
+    const t0 = Date.now();
+    const adversarial = '<reply_suggestion>' + '</reply_suggestion><reply_suggestion>'.repeat(2000) + 'tail';
+    const advRes = extractReplySuggestions(adversarial);
+    assert.ok(Date.now() - t0 < 200, 'linear parser must not backtrack on adversarial reply_suggestion input');
+    assert.equal(advRes.suggest.length, 0);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('built-in mobile-link service registers core RPCs on HookBus and works with zero external plugins', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mobile-svc-'));
+  const releaseSettings = registerPluginSettings(MOBILE_LINK_SETTINGS);
+  const bus = createHookBus();
+  try {
+    const settings = createSettingsStore(dataDir);
+    const controller = await registerMobileLink(bus, {
+      dataDir,
+      home: dataDir,
+      pluginRoot: REPO_ROOT,
+      settings,
+      hubWindows: { list: () => [], evalIn: async () => null }
+    });
+    const res = await bus.dispatchRpc('mobileLink.getState', { method: 'mobileLink.getState' });
+    assert.equal(res.handled, true);
+    assert.equal(res.reply.ok, true);
+    assert.equal(res.reply.enabled, false);
+    assert.equal(res.reply.status, 'off');
+    assert.equal(res.reply.directPort, 47200);
+
+    const updated = await bus.dispatchRpc('mobileLink.setConfig', {
+      method: 'mobileLink.setConfig',
+      deviceName: 'Core Mac',
+      directPort: 47255
+    });
+    assert.equal(updated.handled, true);
+    assert.equal(updated.reply.deviceName, 'Core Mac');
+    assert.equal(updated.reply.directPort, 47255);
+    assert.equal(settings.get().mobileLinkDeviceName, 'Core Mac');
+    assert.equal(settings.get().mobileLinkDirectPort, 47255);
+
+    await controller.dispose();
+    await bus.clear();
+  } finally {
+    releaseSettings();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('built-in mobile-client and mobile-link UI run cleanly on API 4 core without any external plugins', async () => {
+  const src = nativeSource('https://127.0.0.1:5000', [], { activeModules: [], initialSettings: DEFAULT_SETTINGS });
+  assert.doesNotThrow(() => new vm.Script(src));
+  assert.ok(src.includes('__agyCreateMobileAdapter'), 'built-in mobile-client.js is bundled in core');
+  assert.ok(src.includes('__agyCreateMobileLink'), 'built-in mobile-link.js is bundled in core');
+
+  const registeredControllers = [];
+  const svc = {
+    forkConversation: async () => ({}),
+    deleteAgentMessage: async () => ({})
+  };
+  const fakeStore = {
+    getState: () => ({
+      sidebarProjects: { projects: [{ id: 'p1', name: 'demo', folderUris: ['file:///tmp/demo'] }] },
+      trajectorySummaries: { summaries: {} }
+    }),
+    dispatch: () => {}
+  };
+  const rootEl = {
+    '__reactFiber$1': {
+      tag: 10,
+      memoizedProps: { value: svc },
+      return: { tag: 10, memoizedProps: { value: { store: fakeStore } }, return: null }
+    }
+  };
+  const ctx = vm.createContext({
+    document: { querySelector: () => rootEl, querySelectorAll: () => [] },
+    location: { pathname: '/' },
+    __agyModuleBus: {
+      registerController: (...args) => registeredControllers.push(args)
+    }
+  });
+  vm.runInContext(readFileSync(join(REPO_ROOT, 'lib', 'native-client.js'), 'utf8'), ctx);
+  vm.runInContext(readFileSync(join(REPO_ROOT, 'lib', 'mobile-link', 'mobile-client.js'), 'utf8'), ctx);
+  vm.runInContext(readFileSync(join(REPO_ROOT, 'lib', 'mobile-link', 'mobile-link.js'), 'utf8'), ctx);
+
+  // Built-in mobile-link must NOT register as a plugin settings drawer controller
+  assert.equal(registeredControllers.length, 0, 'mobile-link is built-in core, not a plugin controller');
+  assert.ok(ctx.__agyMobileAdapter && ctx.__agyMobileAdapter.active);
+
+  // Calling optional-plugin features degrades cleanly without TypeError
+  const ctxChoice = await ctx.__agyMobileAdapter.mobileChoose('cid-1', 'context', '500000');
+  assert.equal(ctxChoice.ok, false);
+  assert.equal(ctxChoice.unsupported, true);
+
+  // Queue management uses core kit lock safely
+  const qBusyLock = ctx.__agyNativeAdapter.kit.acquireConversationLock('cid-q');
+  const busyRes = await ctx.__agyMobileAdapter.mobileManageQueue('cid-q', 'cancelQueued', { id: 'm1' });
+  assert.equal(busyRes.ok, false);
+  assert.equal(busyRes.busy, true);
+  qBusyLock();
+
+  // Standalone top-level tab renderer works cleanly
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat() });
+  const R = { createElement: h, Fragment: Symbol.for('react.fragment') };
+  const ctrl = ctx.__agyCreateMobileLink({
+    request: async () => ({ ok: true, enabled: false, status: 'off', phones: [] }),
+    options: () => ({ language: 'zh-CN' }),
+    uiText: zh => zh
+  });
+  const node = ctrl.renderTabPanel({
+    R,
+    h,
+    t: s => s,
+    text: zh => zh,
+    Select: p => h('div', p),
+    UP: p => h('div', p),
+    TP: p => h('div', p),
+    Uy: p => h('button', p, p.children),
+    XP: p => h('input', p),
+    options: { language: 'zh-CN' }
+  });
+  assert.equal(node?.props?.['data-testid'], 'agy-mobile-link-settings');
+
+  ctrl.dispose();
+  ctx.__agyMobileAdapter.dispose();
+  ctx.__agyNativeAdapter.dispose();
+});

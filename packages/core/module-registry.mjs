@@ -996,6 +996,29 @@ export function createModuleRegistry({
     return run;
   };
 
+  function catalogInfo() {
+    const online = readVerifiedCatalog(catalogCachePath);
+    const offline = readVerifiedCatalog(join(offlineRoot, 'catalog.json'));
+    const active = online || offline;
+    if (!active) return { source: 'none', publishedAt: '', tag: '', count: 0 };
+    const merged = cachedCatalog();
+    const ids = new Set();
+    for (const entry of merged?.plugins || []) {
+      if (isValidModuleId(entry?.id) && catalogEntry(merged, entry.id)) ids.add(entry.id);
+    }
+    return {
+      source: online ? (offline ? 'online+offline' : 'online') : 'offline',
+      publishedAt: String(active.publishedAt || ''),
+      tag: String(active.tag || ''),
+      count: ids.size
+    };
+  }
+
+  async function refreshCatalog() {
+    await fetchCatalog();
+    return { ok: true, modules: listModules(), catalog: catalogInfo() };
+  }
+
   async function checkUpdates() {
     await fetchCatalog();
     return listModules().filter(m => m.updateAvailable).map(m => ({ id: m.id, installedVersion: m.installedVersion, latestVersion: m.latestVersion }));
@@ -1019,6 +1042,8 @@ export function createModuleRegistry({
     confirmLoaded,
     rollback,
     bundleBytes,
+    catalogInfo,
+    refreshCatalog: () => serial(refreshCatalog),
     checkUpdates,
     mountDev: (id, dir) => serial(() => mountDev(id, dir)),
     unmountDev: id => serial(() => unmountDev(id)),

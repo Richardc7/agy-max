@@ -763,3 +763,150 @@ test('native-panels keeps Accounts & Quota out of the page tab bar and resolves 
 
 });
 
+test('Page renders built-in Mobile Link top tab and Proposal A Plugin Marketplace online search/preview', async () => {
+  const s = makeSandbox();
+  try {
+    const gh = {
+      release: release(signer, [
+        { id: 'telemetry', version: '3.0.0', bytes: pluginBundle(signer, 'telemetry', '3.0.0', {}, { manifest: { displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '额度与速度统计' } } }) },
+        { id: 'optics', version: '3.0.0', bytes: pluginBundle(signer, 'optics', '3.0.0', {}, { manifest: { category: 'optional-pack', defaultInstalled: false, displayName: { 'zh-CN': '主题与壁纸' }, description: { 'zh-CN': '自定义高清壁纸与主题' } } }) }
+      ])
+    };
+    const { fetcher } = fakeGithub(gh);
+    const registry = makeRegistry(s, { fetcher });
+    assert.equal(registry.catalogInfo().source, 'none');
+    const synced = await registry.refreshCatalog();
+    assert.equal(synced.ok, true);
+    assert.equal(synced.catalog.source, 'online');
+    assert.equal(synced.catalog.count, 2);
+    assert.deepEqual(synced.modules.map(m => m.id).sort(), ['optics', 'telemetry']);
+  } finally {
+    s.clean();
+  }
+
+  const panelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'native-panels.js'), 'utf8');
+  const prismPanelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'prism-panels.js'), 'utf8');
+  let stateSlots = [];
+  let hookIdx = 0;
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(Boolean) });
+  const R = {
+    Fragment: Symbol.for('react.fragment'),
+    createElement: h,
+    useState: init => {
+      const i = hookIdx++;
+      if (!(i in stateSlots)) stateSlots[i] = typeof init === 'function' ? init() : init;
+      return [stateSlots[i], v => { stateSlots[i] = typeof v === 'function' ? v(stateSlots[i]) : v; }];
+    },
+    useEffect() {},
+    useRef: v => ({ current: v }),
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useSyncExternalStore: (_s, get) => get()
+  };
+  const ctx = vm.createContext({
+    React: R,
+    document: { head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
+    location: { pathname: '/powertools' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    Intl,
+    Uy: p => h('button', p, p.children),
+    UP: p => h('div', { 'data-testid': p['data-testid'] }, p.label, p.rightElement),
+    TP: p => h('div', null, p.children),
+    VP: p => h('section', null, p.title, p.children),
+    XP: p => h('input', p),
+    dq: p => h('span', p),
+    kT: p => h('div', null, p.children),
+    lT: p => h('div', null, p.children),
+    mT: p => h('div', null, p.children),
+    nT: p => h('div', null, p.children),
+    Wz: p => h('div', { 'data-testid': 'modal' }, p.children)
+  });
+  vm.runInContext(prismPanelsSrc, ctx);
+  vm.runInContext(panelsSrc, ctx);
+
+  const loadCalls = [];
+  const catalog = [
+    { id: 'telemetry', active: true, installed: true, source: 'store', category: 'core-pack', installedVersion: '3.0.0', latestVersion: '3.0.0', bytes: 64000, displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '上下文圆环与速度表' } },
+    { id: 'optics', active: false, installed: false, source: 'none', category: 'optional-pack', latestVersion: '3.0.0', downloadBytes: 128000, displayName: { 'zh-CN': '主题与壁纸' }, description: { 'zh-CN': '毛玻璃壁纸主题引擎' } }
+  ];
+  const panels = ctx.__agyPanels({
+    adapter: { capabilities: () => ({}) },
+    t: s => s,
+    version: PKG_VERSION,
+    defaults: DEFAULT_SETTINGS,
+    options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
+    hasModuleCenter: true,
+    hasModule: id => id === 'telemetry',
+    modules: () => catalog,
+    catalogInfo: () => ({ source: 'online', publishedAt: '2026-12-13T00:00:00Z', tag: 'v3', count: 2 }),
+    catalogSyncing: () => false,
+    catalogSyncError: () => '',
+    loadModules: async (force, opts) => { loadCalls.push({ force, opts }); return catalog; },
+    renderMobileLinkPanel: () => h('div', { 'data-testid': 'fixture-mobile-link-core-tab' }, 'Mobile Link Core'),
+    settingsError: () => '',
+    state: () => null,
+    dashboard: () => null,
+    capabilities: () => ({}),
+    subscribe: () => () => {},
+    revision: () => 1
+  });
+
+  function expand(node) {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (node.children || []).map(expand) };
+  }
+  function findNodes(node, pred, out = []) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const c of node) findNodes(c, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) findNodes(c, pred, out);
+    return out;
+  }
+
+  // 1. Page top bar shows built-in Mobile Link tab and renamed Plugin Marketplace tab
+  assert.ok(panels.pluginKit?.Uy && panels.pluginKit?.XP && panels.pluginKit?.UP && panels.pluginKit?.TP, 'pluginKit must expose host UI primitives for plugin tabs');
+  hookIdx = 0; stateSlots = [];
+  const pageTree = expand(h(panels.Page));
+  const mobileTabBtn = findNodes(pageTree, n => n.props?.['data-testid'] === 'agy-tab-mobile-link')[0];
+  const marketTabBtn = findNodes(pageTree, n => n.props?.['data-testid'] === 'agy-tab-settings')[0];
+  assert.ok(mobileTabBtn, 'built-in Mobile Link tab must exist in top bar');
+  assert.equal(mobileTabBtn.children.join(''), '手机连接');
+  assert.ok(marketTabBtn, 'Plugin Marketplace tab must exist in top bar');
+  assert.equal(marketTabBtn.children.join(''), '插件市场');
+
+  // Switch to built-in Mobile Link tab
+  mobileTabBtn.props.onClick();
+  hookIdx = 0;
+  const mobilePage = expand(h(panels.Page));
+  assert.equal(findNodes(mobilePage, n => n.props?.['data-testid'] === 'fixture-mobile-link-core-tab').length, 1);
+
+  // 2. Online plugin search filters catalog live and sync button triggers refresh:true
+  hookIdx = 0; stateSlots = [];
+  const mcInitial = expand(h(panels.ModulesCenter));
+  assert.equal(findNodes(mcInitial, n => n.props?.['data-testid'] === 'agy-module-card-telemetry').length, 1);
+  assert.equal(findNodes(mcInitial, n => n.props?.['data-testid'] === 'agy-module-card-optics').length, 1);
+  findNodes(mcInitial, n => n.props?.['data-testid'] === 'agy-modules-refresh')[0].props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(loadCalls.at(-1))), { force: true, opts: { refresh: true } });
+
+  findNodes(mcInitial, n => n.props?.['data-testid'] === 'agy-market-search')[0].props.onChange({ target: { value: '壁纸' } });
+  hookIdx = 0;
+  const mcSearched = expand(h(panels.ModulesCenter));
+  assert.equal(findNodes(mcSearched, n => n.props?.['data-testid'] === 'agy-module-card-optics').length, 1);
+  assert.equal(findNodes(mcSearched, n => n.props?.['data-testid'] === 'agy-module-card-telemetry').length, 0);
+
+  // 3. Clicking an uninstalled plugin row opens the Proposal A preview inspector on the right
+  hookIdx = 0; stateSlots = [];
+  const settingsInitial = expand(h(panels.Settings));
+  const opticsRow = findNodes(settingsInitial, n => n.props?.['data-testid'] === 'agy-module-card-optics')[0];
+  assert.ok(opticsRow?.props?.onClick, 'uninstalled plugin row should open preview inspector');
+  opticsRow.props.onClick();
+  hookIdx = 0;
+  const settingsPreview = expand(h(panels.Settings));
+  const previewPane = findNodes(settingsPreview, n => n.props?.['data-testid'] === 'agy-market-preview')[0];
+  assert.ok(previewPane, 'right-side preview inspector must open for uninstalled plugin');
+  assert.equal(previewPane.props['data-module-id'], 'optics');
+  assert.equal(findNodes(previewPane, n => n.props?.['data-testid'] === 'agy-market-preview-install-optics').length, 1);
+});
+
