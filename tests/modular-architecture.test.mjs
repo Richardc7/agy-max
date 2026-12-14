@@ -278,9 +278,9 @@ test('v1.4.x selections inferred from settings wait for a package and honor an e
   try {
     writeFileSync(join(s.dataDir, 'settings.json'), JSON.stringify({ themePalette: 'aurora', proxyEnabled: true }));
     const registry = makeRegistry(s);
-    assert.deepEqual(registry.ensureInitialized().pendingLegacy, ['optics', 'proxy']);
-    await registry.uninstallModule('proxy');
     assert.deepEqual(registry.ensureInitialized().pendingLegacy, ['optics']);
+    await registry.uninstallModule('optics');
+    assert.deepEqual(registry.ensureInitialized().pendingLegacy, []);
     assert.equal(readJson(join(s.dataDir, 'settings.json')).themePalette, 'aurora');
   } finally {
     s.clean();

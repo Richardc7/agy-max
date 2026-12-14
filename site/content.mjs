@@ -24,7 +24,7 @@ export const SITE_CONTENT = {
     lang: 'zh-CN',
     title: 'Antigravity Max — Antigravity 2.0 满血原生全能工作台',
     description:
-      'Antigravity 2.0 满血原生全能工作台增强插件：1 个核心 + 9 个模块，默认内置 agy-fast 加速引擎、原生辅助侧栏文件结构与原地编辑、1:1 Codex PowerSlider、双环额度水波浮窗与本地 53 周用量看板；顶栏 SSH 标签和内存优化默认安装，高定与自定义壁纸主题和免 TUN 代理按需安装。',
+      'Antigravity 2.0 满血原生全能工作台增强插件：1 个核心 + 9 个模块，默认内置 agy-fast 加速引擎、原生辅助侧栏文件结构与原地编辑、1:1 Codex PowerSlider、双环额度水波浮窗与本地 53 周用量看板；顶栏 SSH 标签和内存优化默认安装，高定与自定义壁纸主题按需安装。',
     brand: 'Antigravity Max',
     altLangLabel: 'EN',
     altLangHref: '../',
@@ -200,7 +200,7 @@ export const SITE_CONTENT = {
         },
         {
           title: '本地优先，敏感能力按需安装',
-          body: '会话遥测、全文检索与文件编辑全部在本机完成，不向任何第三方服务器上传聊天内容。主题与免 TUN 代理是可选模块，不装就不加载；凭据由操作系统原生钥匙串托管，卸载时可连同钥匙串里的凭据一起清除。'
+          body: '会话遥测、全文检索与文件编辑全部在本机完成，不向任何第三方服务器上传聊天内容。主题是可选模块，不装就不加载；凭据由操作系统原生钥匙串托管，卸载时可连同钥匙串里的凭据一起清除。'
         }
       ],
       tableTitle: '开源来源与致谢',

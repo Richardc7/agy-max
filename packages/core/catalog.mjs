@@ -91,7 +91,6 @@ export function detectLegacyUsedOptionalModules(rawSettings = {}, { hasSavedSsh 
   const detected = new Set();
   const s = rawSettings && typeof rawSettings === 'object' ? rawSettings : {};
   if (Object.entries(LEGACY_OPTICS_SETTINGS).some(([key, fallback]) => key in s && !sameSetting(s[key], fallback))) detected.add('optics');
-  if (s.proxyEnabled === true || (typeof s.proxyUrl === 'string' && s.proxyUrl.trim() !== '')) detected.add('proxy');
   if (hasSavedSsh) detected.add('ssh-remote');
   return [...detected];
 }

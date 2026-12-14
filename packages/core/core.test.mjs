@@ -25,7 +25,7 @@ test('the core names no plugin: ids are generic, metadata comes from the plugin,
 
 test('legacy migration maps v1.4 settings to the optional plugins that now own them', () => {
   assert.deepEqual(detectLegacyUsedOptionalModules({}), []);
-  assert.deepEqual(detectLegacyUsedOptionalModules({ themePalette: 'obsidian', proxyEnabled: true }, { hasSavedSsh: true }).sort(), ['optics', 'proxy', 'ssh-remote']);
+  assert.deepEqual(detectLegacyUsedOptionalModules({ themePalette: 'obsidian', proxyEnabled: true }, { hasSavedSsh: true }).sort(), ['optics', 'ssh-remote'], 'the retired proxy plugin is never reinstalled');
   assert.deepEqual(detectLegacyUsedOptionalModules({ cornerStyle: 'balanced', targetFps: 120, userBubblePreset: 'accent', compact: false }), []);
   for (const patch of [{ cornerStyle: 'round' }, { targetFps: 60 }, { userBubblePreset: 'mint' }]) {
     assert.deepEqual(detectLegacyUsedOptionalModules({ cornerStyle: 'balanced', ...patch }), ['optics']);

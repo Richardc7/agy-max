@@ -12,7 +12,7 @@ const PLUGIN_GLOBALS = /__agy(?:Create(?:ChatTree|AuxFileTree|SidebarDrawers|Ssh
 
 // file -> { token: how many times it may appear, why }
 const ALLOWED = {
-  'packages/core/catalog.mjs': { tokens: { optics: 1, proxy: 1, 'ssh-remote': 1 }, why: 'legacy migration: v1.4 settings -> plugins that now own them' },
+  'packages/core/catalog.mjs': { tokens: { optics: 1, 'ssh-remote': 1 }, why: 'legacy migration: v1.4 settings -> plugins that now own them' },
   'packages/core/module-registry.mjs': { tokens: { 'workspace-nav': 1, 'agy-fast': 5 }, why: 'legacy migration: managed agy-fast came with workspace navigation up to v1.5.1' }
 };
 
