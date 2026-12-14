@@ -12,6 +12,7 @@ import {
   maskProxyUrl,
   normalizeProxyBypass,
   normalizeProxyUrl,
+  parseSystemProxy,
   resolveEffectiveProxyConfig,
   shouldBypassProxy
 } from '../lib/proxy.mjs';
@@ -130,4 +131,25 @@ test('proxy validates credentials before dialing and reports errors without expo
   writeFileSync(join(dataDir, 'settings.json'), '\uFEFF' + JSON.stringify({ proxyEnabled: true, proxyUrl: malformed }));
   const fromSettings = createProxyFetcher({ dataDir, env: {}, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
   await assert.rejects(() => fromSettings('https://example.test/'), /凭据编码无效/);
+});
+
+test('the OS system proxy is read from reg/scutil output and used only when settings and environment have none', t => {
+  const reg = (enable, server) => `\r\nHKEY_CURRENT_USER\\...\\Internet Settings\r\n    ProxyEnable    REG_DWORD    ${enable}\r\n    ProxyServer    REG_SZ    ${server}\r\n    ProxyOverride    REG_SZ    localhost;127.*\r\n`;
+  assert.equal(parseSystemProxy('win32', reg('0x1', '127.0.0.1:7890')), 'http://127.0.0.1:7890');
+  assert.equal(parseSystemProxy('win32', reg('0x1', 'http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892')), 'http://127.0.0.1:7891');
+  assert.equal(parseSystemProxy('win32', reg('0x1', 'socks=127.0.0.1:7892')), '', 'WinINet socks= is SOCKS4');
+  assert.equal(parseSystemProxy('win32', reg('0x0', '127.0.0.1:7890')), '', 'disabled');
+  const scutil = '<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 1\n  HTTPSPort : 1082\n  HTTPSProxy : 127.0.0.1\n  SOCKSEnable : 1\n  SOCKSPort : 1080\n  SOCKSProxy : 127.0.0.1\n}\n';
+  assert.equal(parseSystemProxy('darwin', scutil), 'http://127.0.0.1:1082');
+  assert.equal(parseSystemProxy('darwin', scutil.replace('HTTPSEnable : 1', 'HTTPSEnable : 0')), 'socks5://127.0.0.1:1080');
+  assert.equal(parseSystemProxy('linux', scutil), '');
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-system-proxy-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const systemProxy = () => 'http://127.0.0.1:7890';
+  assert.equal(resolveEffectiveProxyConfig({ dataDir, env: {}, systemProxy }).proxyUrl, 'http://127.0.0.1:7890');
+  assert.equal(resolveEffectiveProxyConfig({ dataDir, env: {}, systemProxy: () => 'not a url', strictProxy: true }).proxyUrl, '');
+  assert.equal(resolveEffectiveProxyConfig({ dataDir, env: { HTTPS_PROXY: 'http://127.0.0.1:9999' }, systemProxy }).proxyUrl, 'http://127.0.0.1:9999');
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897' }));
+  assert.equal(resolveEffectiveProxyConfig({ dataDir, env: {}, systemProxy }).proxyUrl, 'http://127.0.0.1:7897');
 });

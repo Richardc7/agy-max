@@ -243,7 +243,7 @@ test('after a core upgrade, plugins from the previous core are fetched again and
     writeFileSync(join(s.dataDir, 'agy-fast-managed.json'), JSON.stringify({ managedBy: 'agy-max', version: '0.3.5' }));
     const build = id => ({ id, version: '3.0.0', bytes: pluginBundle(signer, id, '3.0.0', {}) });
     const gh = { offline: true, release: release(signer, ['telemetry', 'workspace-nav', 'agy-fast', 'optics'].map(build)) };
-    const { fetcher } = fakeGithub(gh);
+    const { fetcher, calls } = fakeGithub(gh);
     const registry = makeRegistry(s, { fetcher });
 
     const before = Object.fromEntries(registry.listModules().map(m => [m.id, m]));
@@ -260,6 +260,10 @@ test('after a core upgrade, plugins from the previous core are fetched again and
 
     // Offline: nothing changes and the old selection is kept for later.
     assert.ok((await registry.repairSelected()).every(r => !r.ok));
+    assert.equal(calls.length, 2, 'three plugins share one catalog fetch (catalog + signature), so an unreachable source times out once');
+    // "Update all" covers what the plugin center counts as updatable, even before any catalog is cached.
+    const all = await registry.updateAll();
+    assert.deepEqual(all.results.map(r => [r.id, r.ok]).sort(), [['agy-fast', false], ['telemetry', false], ['workspace-nav', false]]);
     assert.deepEqual(registry.ensureInitialized().installed, ['telemetry', 'workspace-nav']);
 
     gh.offline = false;

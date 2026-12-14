@@ -679,11 +679,19 @@ export function createModuleRegistry({
     return bundle;
   }
 
+  // Within one queued operation every plugin shares one catalog fetch, so an unreachable source costs one timeout, not one per plugin.
+  let sharedCatalog = null;
+  async function withSharedCatalog(fn) {
+    let pending = null;
+    sharedCatalog = () => (pending ||= fetchCatalog());
+    try { return await fn(); } finally { sharedCatalog = null; }
+  }
+
   async function obtainBundle(id) {
     const errors = [];
     if (repoPath && typeof fetcher === 'function') {
       try {
-        const catalog = await fetchCatalog();
+        const catalog = await (sharedCatalog ? sharedCatalog() : fetchCatalog());
         const entry = catalogEntry(catalog, id);
         if (!entry) throw new Error(`插件发布源里没有适配当前核心的 ${id}`);
         const bytes = await fetchBytes(`https://github.com/${repoPath}/releases/download/${encodeURIComponent(catalog.tag)}/${entry.asset}`, fetcher, { timeoutMs: BUNDLE_DOWNLOAD_TIMEOUT_MS });
@@ -1007,7 +1015,8 @@ export function createModuleRegistry({
   // Every mutation runs one at a time so two windows cannot interleave installs and overwrite each other's manifest.
   let queue = Promise.resolve();
   const serial = fn => {
-    const run = queue.then(fn, fn);
+    const batched = () => withSharedCatalog(fn);
+    const run = queue.then(batched, batched);
     queue = run.catch(() => {});
     return run;
   };
@@ -1067,7 +1076,8 @@ export function createModuleRegistry({
     updateModule: id => serial(async () => ({ ...await doInstall(id), modules: listModules() })),
     installMany: ids => serial(async () => ({ ok: true, results: await doInstallMany(ids), modules: listModules() })),
     installRecommended: () => serial(async () => ({ ok: true, results: await doInstallMany(listModules().filter(m => m.recommended && !m.active).map(m => m.id)), modules: listModules() })),
-    updateAll: () => serial(async () => ({ ok: true, results: await doInstallMany(listModules().filter(m => m.updateAvailable).map(m => m.id)), modules: listModules() })),
+    // Same set the plugin center counts as updatable: a plugin built for an older core needs a rebuild even before any catalog is cached.
+    updateAll: () => serial(async () => ({ ok: true, results: await doInstallMany(listModules().filter(m => m.updateAvailable || m.needsRepair).map(m => m.id)), modules: listModules() })),
     repairSelected: () => serial(doRepair),
     importOffline: (bytes, opts) => serial(async () => ({ ...await doImportOffline(bytes, opts), modules: listModules() })),
     uninstallModule: (id, opts) => serial(async () => ({ ...await doUninstall(id, opts), modules: listModules() }))
