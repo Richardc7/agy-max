@@ -232,10 +232,13 @@ test('after a core upgrade, plugins from the previous core are fetched again and
   const s = makeSandbox();
   try {
     // What v1.5.1 left behind: a flat copy without the new plugin API, and agy-fast managed through workspace navigation.
-    for (const id of ['telemetry', 'workspace-nav']) {
+    for (const id of ['telemetry', 'workspace-nav', 'accounts']) {
       mkdirSync(join(s.dataDir, 'modules', id), { recursive: true });
       writeFileSync(join(s.dataDir, 'modules', id, 'module.json'), JSON.stringify({ id, version: '1.5.1', coreRange: '>=1.4.10' }));
     }
+    // A runnable copy nobody selected yet (e.g. an install interrupted before the manifest was written) is kept.
+    mkdirSync(join(s.dataDir, 'modules', 'spare'), { recursive: true });
+    writeFileSync(join(s.dataDir, 'modules', 'spare', 'module.json'), JSON.stringify({ id: 'spare', version: '3.0.0', coreApi: 4 }));
     writeFileSync(join(s.dataDir, 'modules-manifest.json'), JSON.stringify({ format: 1, installed: ['telemetry', 'workspace-nav'], explicitlyUninstalled: ['optics'] }));
     writeFileSync(join(s.dataDir, 'agy-fast-managed.json'), JSON.stringify({ managedBy: 'agy-max', version: '0.3.5' }));
     const build = id => ({ id, version: '3.0.0', bytes: pluginBundle(signer, id, '3.0.0', {}) });
@@ -249,6 +252,11 @@ test('after a core upgrade, plugins from the previous core are fetched again and
     assert.match(before.telemetry.error, /旧版接口/);
     assert.equal(before['agy-fast'].needsRepair, true);
     assert.equal(before.optics, undefined, 'offline with no catalog yet, an uninstalled plugin is simply unknown');
+    assert.equal(before.accounts, undefined, 'a leftover copy of a retired plugin nobody selected is not listed');
+    assert.equal(existsSync(join(s.dataDir, 'modules', 'accounts')), false, 'and is removed, since this core cannot run it');
+    assert.equal(before.spare, undefined);
+    assert.equal(existsSync(join(s.dataDir, 'modules', 'spare', 'module.json')), true);
+    assert.equal(existsSync(join(s.dataDir, 'modules', 'telemetry', 'module.json')), true, 'a selected old copy waits for repair');
 
     // Offline: nothing changes and the old selection is kept for later.
     assert.ok((await registry.repairSelected()).every(r => !r.ok));
