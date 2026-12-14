@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { usageDashboard } from '../lib/analytics.mjs';
+import { resolveCompanionCliDir, usageDashboard } from '../lib/analytics.mjs';
 import { readDatabase } from '../lib/database.mjs';
 
 const varint = value => { const a = []; let n = BigInt(value); do { let b = Number(n & 127n); n >>= 7n; if (n) b |= 128; a.push(b); } while (n); return Buffer.from(a); };
@@ -90,5 +90,71 @@ test('usageDashboard(force: true) skips aged cold databases with 0-byte .db-wal 
     assert.notEqual(readDatabase(root, 'conv-live'), liveCachedBefore, 'non-empty .db-wal must still force SQLite re-read');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('usageDashboard merges sibling antigravity-cli conversations, deduplicates by request id, and preserves CLI cache on transient errors', () => {
+  const geminiRoot = mkdtempSync(join(tmpdir(), 'agy-cli-merge-'));
+  const desktopDir = join(geminiRoot, 'antigravity');
+  const cliDir = join(geminiRoot, 'antigravity-cli');
+  const cacheDir = join(geminiRoot, 'cache');
+  const desktopConvDir = join(desktopDir, 'conversations');
+  const cliConvDir = join(cliDir, 'conversations');
+  mkdirSync(desktopConvDir, { recursive: true });
+  mkdirSync(cliConvDir, { recursive: true });
+  try {
+    assert.equal(resolveCompanionCliDir(desktopDir), cliDir);
+    assert.equal(resolveCompanionCliDir(cliDir), '');
+
+    writeConvDb(desktopConvDir, 'desk-1', 'req-desk-1', 1735689600);
+    writeConvDb(cliConvDir, 'cli-1', 'req-cli-1', 1735689620);
+    // Duplicate request ID across desktop & CLI must only be counted once
+    writeConvDb(cliConvDir, 'cli-dup', 'req-desk-1', 1735689600);
+
+    const merged = usageDashboard(desktopDir, { force: true, cacheDir });
+    assert.equal(merged.totalRequests, 2);
+    assert.deepEqual(merged.requests.map(r => r.id), ['req-cli-1', 'req-desk-1']);
+    assert.ok(existsSync(join(cacheDir, 'usage-events-index-v2.json.gz')));
+    assert.ok(existsSync(join(cacheDir, 'usage-events-index-v2-cli.json.gz')));
+    assert.equal(existsSync(join(cliDir, 'plugin_data')), false);
+
+    // Explicit opt-out returns desktop-only requests without polluting merged cache
+    const desktopOnly = usageDashboard(desktopDir, { force: true, cacheDir, includeCli: false });
+    assert.equal(desktopOnly.totalRequests, 1);
+    assert.deepEqual(desktopOnly.requests.map(r => r.id), ['req-desk-1']);
+
+    // Environment variable opt-out works when includeCli option is omitted
+    const prevEnv = process.env.AGY_MAX_INCLUDE_CLI;
+    process.env.AGY_MAX_INCLUDE_CLI = '0';
+    try {
+      const envOptOut = usageDashboard(desktopDir, { force: true, cacheDir });
+      assert.equal(envOptOut.totalRequests, 1);
+    } finally {
+      if (prevEnv === undefined) delete process.env.AGY_MAX_INCLUDE_CLI;
+      else process.env.AGY_MAX_INCLUDE_CLI = prevEnv;
+    }
+
+    // Transient CLI folder failure must keep last good CLI events and not degrade desktop dashboard
+    const parkedCli = join(cliDir, 'conversations.parked');
+    renameSync(cliConvDir, parkedCli);
+    writeFileSync(cliConvDir, '');
+    const duringCliError = usageDashboard(desktopDir, { force: true, cacheDir });
+    assert.equal(Boolean(duringCliError._degraded), false);
+    assert.equal(duringCliError.totalRequests, 2);
+
+    // Restoring CLI dir and adding a new CLI DB updates dataStamp and totalRequests
+    unlinkSync(cliConvDir);
+    renameSync(parkedCli, cliConvDir);
+    writeConvDb(cliConvDir, 'cli-2', 'req-cli-2', 1735689650);
+    const updated = usageDashboard(desktopDir, { force: true, cacheDir });
+    assert.equal(updated.totalRequests, 3);
+    assert.notEqual(updated.dataStamp, merged.dataStamp);
+
+    // Scanning antigravity-cli directly must not double-scan or loop back into antigravity
+    const cliDirect = usageDashboard(cliDir, { force: true });
+    assert.equal(cliDirect.totalRequests, 3);
+    assert.ok(cliDirect.requests.some(r => r.id === 'req-cli-2'));
+  } finally {
+    rmSync(geminiRoot, { recursive: true, force: true });
   }
 });
