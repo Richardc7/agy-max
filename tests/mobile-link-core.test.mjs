@@ -12,7 +12,7 @@ import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
 import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
 import { createSessionBridge, extractReplySuggestions, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
-import { registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
+import { createMobileLinkController, registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
 import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -107,6 +107,46 @@ test('built-in mobile-link service registers core RPCs on HookBus and works with
     assert.equal(settings.get().mobileLinkDeviceName, 'Core Mac');
     assert.equal(settings.get().mobileLinkDirectPort, 47255);
 
+    await controller.dispose();
+    await bus.clear();
+  } finally {
+    releaseSettings();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('built-in mobile-link bridgeCtx reads ctx.remote dynamically after remote bridge loads or reloads', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mobile-remote-live-'));
+  const releaseSettings = registerPluginSettings(MOBILE_LINK_SETTINGS);
+  const bus = createHookBus();
+  let currentRemote = null;
+  let capturedCtx = null;
+  try {
+    const settings = createSettingsStore(dataDir);
+    const controller = await createMobileLinkController({
+      bus,
+      ctx: {
+        dataDir,
+        home: dataDir,
+        pluginRoot: REPO_ROOT,
+        settings,
+        hubWindows: { list: () => [], evalIn: async () => null },
+        get remote() { return currentRemote; }
+      },
+      deps: {
+        createSessionBridge: ({ ctx }) => {
+          capturedCtx = ctx;
+          return { start() {}, dispose() {}, attachPeer() {}, detachPeer() {}, getSnapshot: () => ({ projects: [], sessions: [] }) };
+        }
+      }
+    });
+    assert.equal(capturedCtx.remote, null);
+    const bridgeV1 = { id: 'v1' };
+    currentRemote = bridgeV1;
+    assert.equal(capturedCtx.remote, bridgeV1);
+    const bridgeV2 = { id: 'v2' };
+    currentRemote = bridgeV2;
+    assert.equal(capturedCtx.remote, bridgeV2);
     await controller.dispose();
     await bus.clear();
   } finally {

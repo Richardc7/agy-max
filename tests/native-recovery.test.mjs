@@ -923,3 +923,101 @@ test('a background plugin repair that fails is retried after ten minutes, and no
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('pluginContext keeps ctx.remote live when the remote provider loads after consumers or reloads', { timeout: 10000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-plugin-remote-live-'));
+  const portFile = join(root, 'port');
+  writeFileSync(portFile, '12345\n');
+  const consumerDir = join(root, 'consumer');
+  const providerV1Dir = join(root, 'provider-v1');
+  const providerV2Dir = join(root, 'provider-v2');
+  for (const dir of [consumerDir, providerV1Dir, providerV2Dir]) fs.mkdirSync(dir, { recursive: true });
+  writeFileSync(join(consumerDir, 'module.json'), JSON.stringify({ id: 'consumer', version: '1.0.0', coreApi: 4, order: 10, serverEntry: './service.mjs' }));
+  writeFileSync(join(consumerDir, 'service.mjs'), `
+export function registerModule(scope, ctx) {
+  scope.registerRpc('consumer', 'consumer.remoteTag', async () => {
+    if (!ctx.remote) return { hasRemote: false, tag: '' };
+    return { hasRemote: true, tag: await ctx.remote.tag() };
+  });
+}
+`);
+  const writeProvider = (dir, label) => {
+    writeFileSync(join(dir, 'module.json'), JSON.stringify({ id: 'provider', version: label, coreApi: 4, order: 80, serverEntry: './service.mjs' }));
+    writeFileSync(join(dir, 'service.mjs'), `
+export function registerModule(scope, ctx) {
+  let closed = false;
+  ctx.provide('remote', {
+    async tag() {
+      if (closed) throw new Error('SSH 远端桥接已关闭');
+      return ${JSON.stringify(label)};
+    }
+  });
+  scope.onUnload('provider', () => { closed = true; });
+}
+`);
+  };
+  writeProvider(providerV1Dir, '1.0.0');
+  writeProvider(providerV2Dir, '2.0.0');
+
+  let providerDir = providerV1Dir;
+  let providerActive = true;
+  const registry = {
+    ensureInitialized: () => ({ installed: providerActive ? ['consumer', 'provider'] : ['consumer'] }),
+    syncIntegrations() {},
+    activeIds: () => (providerActive ? ['consumer', 'provider'] : ['consumer']),
+    isActive: id => id === 'consumer' || (providerActive && id === 'provider'),
+    moduleDir: id => (id === 'consumer' ? consumerDir : (providerActive && id === 'provider' ? providerDir : '')),
+    moduleManifest: () => null,
+    listModules: () => []
+  };
+
+  const origin = 'https://127.0.0.1:5009';
+  const target = { id: 'hub', type: 'page', title: 'Antigravity', url: `${origin}/c/test`, webSocketDebuggerUrl: 'ws://127.0.0.1:12345/devtools/page/hub' };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ json: async () => [target] });
+  const replies = new Map();
+  let emit, stop;
+  try {
+    stop = startNativeIntegration({
+      portFile, dataDir: root, moduleRegistryOverride: registry, discover: async () => [], onStatus() {},
+      parseSessionData: conversationId => ({ conversationId, requests: [], turns: [] }),
+      connect: async () => ({
+        onEvent(fn) { emit = fn; }, socket: { addEventListener() {}, close() {} },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.callFunctionOn') {
+            const [id, payload] = params.arguments.map(arg => arg.value);
+            replies.set(id, JSON.parse(payload));
+            return { result: { value: true } };
+          }
+          if (method === 'Runtime.evaluate' && params.expression === 'globalThis') return { result: { objectId: 'win' } };
+          return { result: { value: true } };
+        }
+      })
+    });
+    await stop.ready;
+    await emit({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    const rpc = (id, method, payload = {}) => emit({ method: 'Runtime.bindingCalled', params: {
+      name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id, method, payload })
+    } });
+
+    // consumer (order 10) loaded before provider (order 80), yet still sees the live remote bridge.
+    await rpc(1, 'consumer.remoteTag');
+    assert.deepEqual(replies.get(1), { hasRemote: true, tag: '1.0.0' });
+
+    // Reloading provider closes v1 and publishes v2; consumer must read v2 instead of hitting the closed v1 bridge.
+    providerDir = providerV2Dir;
+    await rpc(2, 'consumer.remoteTag');
+    assert.deepEqual(replies.get(2), { hasRemote: true, tag: '2.0.0' });
+
+    // Unloading provider clears ctx.remote cleanly instead of leaving a closed bridge behind.
+    providerActive = false;
+    await rpc(3, 'consumer.remoteTag');
+    assert.deepEqual(replies.get(3), { hasRemote: false, tag: '' });
+  } finally {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

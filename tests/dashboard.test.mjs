@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { annotateCacheAnomalies, dateRange, modelIdentity, resolveWeeklyQuotaWindow, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs, trackStall, classifyRetryReason, newErrorSince } from '../lib/dashboard.mjs';
+import { annotateCacheAnomalies, dateRange, isAuxiliaryRequest, isTransientEligibilityError, modelIdentity, resolveWeeklyQuotaWindow, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs, trackStall, classifyRetryReason, newErrorSince } from '../lib/dashboard.mjs';
 test('calendar ranges use local midnight and a Monday week boundary',()=>{
  const now=+new Date(2026,10,13,12,30),midnight=+new Date(2026,10,13);
  assert.deepEqual(dateRange('today',now),{start:midnight,end:now});
@@ -288,6 +288,22 @@ test('error classes carry plain advice', () => {
   assert.match(quota.tipZh, /额度/);
   assert.equal(classifyRetryReason('401 UNAUTHENTICATED: token has expired').code, 'auth');
   assert.equal(classifyRetryReason('User location is not supported for the API use.').code, 'region');
+  assert.equal(classifyRetryReason('Eligibility Check: not currently available in your location').code, 'region');
+  assert.equal(isTransientEligibilityError('Eligibility Check: not currently available in your location'), true);
+  const verify = classifyRetryReason('403 Eligibility Check: Please verify your account at https://accounts.google.com/verify/123.');
+  assert.equal(verify.code, 'verify');
+  assert.equal(verify.verifyUrl, 'https://accounts.google.com/verify/123');
+  assert.match(verify.tipZh, /https:\/\/accounts\.google\.com\/verify\/123/);
+  assert.equal(isTransientEligibilityError('Eligibility Check: Please verify your account at https://accounts.google.com/verify/123.'), false);
+  assert.equal(isAuxiliaryRequest({ kind: 'title' }), true);
+  assert.equal(isAuxiliaryRequest({ role: 'side' }), true);
+  assert.equal(isAuxiliaryRequest({ auxiliary: true }), true);
+  const auxDropMap = annotateCacheAnomalies([
+    { id: 'r1', conversationId: 'c1', model: 'Gemini 4 Neon', timestampMs: 1000, inputTokens: 1000, cacheReadTokens: 20000, outputTokens: 100, status: 'success' },
+    { id: 'r-title', conversationId: 'c1', model: 'Gemini 4 Neon', role: 'title', timestampMs: 2000, inputTokens: 6000, cacheReadTokens: 0, outputTokens: 20, status: 'success' },
+    { id: 'r2', conversationId: 'c1', model: 'Gemini 4 Neon', timestampMs: 5000, inputTokens: 1000, cacheReadTokens: 20500, outputTokens: 100, status: 'success' }
+  ]);
+  assert.equal(auxDropMap.size, 0, 'auxiliary title requests must not trigger or break cache anomaly baselines');
   assert.equal(classifyRetryReason('something odd').code, 'other');
   assert.equal(classifyRetryReason(''), null);
 });
