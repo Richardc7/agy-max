@@ -992,3 +992,68 @@ test('conversations.create binds projectEnvConfig cleanly without sweeping globa
 
   adapter.dispose();
 });
+
+test('retrieveUserQuotaSummary prefers newest Redux snapshot and auxiliary/internal dispatches stay isolated from session anchors', async () => {
+  const olderGroups = [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', remainingFraction: 0.4 }] }];
+  const newerGroups = [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', remainingFraction: 0.9 }] }];
+  const sent = [];
+  const fakeStore = {
+    getState: () => ({
+      modelQuotaApi: {
+        queries: {
+          oldQ: { fulfilledTimeStamp: 1000, data: { groups: olderGroups } },
+          newQ: { fulfilledTimeStamp: 5000, data: { groups: newerGroups } }
+        }
+      }
+    }),
+    dispatch() {}
+  };
+  const fakeService = {
+    forkConversation() {},
+    async sendUserCascadeMessage(payload) { sent.push(payload); return { ok: true }; }
+  };
+  const chain = [fakeService, { store: fakeStore }].reduceRight(
+    (parent, value) => ({ tag: 10, type: {}, memoizedProps: { value }, return: parent }),
+    null
+  );
+  const root = { '__reactFiber$x': chain };
+  const resolvedInternalFlags = [];
+  const sentContexts = [];
+  const context = vm.createContext({
+    document: { querySelector: sel => sel === '#root' ? { firstElementChild: root } : null },
+    location: { pathname: '/c/cid-main' },
+    I: { CascadeConfigSchema: {} },
+    tc: (_, v) => v,
+    Wb: (_, v) => v,
+    sjc: () => ({ base: true })
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.setEnabled(true);
+
+  const fallbackQuota = await adapter.retrieveUserQuotaSummary(false);
+  assert.deepEqual(JSON.parse(JSON.stringify(fallbackQuota.response.groups)), newerGroups);
+  assert.equal(fallbackQuota.fetchedAtMs, 5000);
+
+  adapter.kit.onRequest(ctx => {
+    if (ctx.type === 'resolve') resolvedInternalFlags.push(ctx.internal);
+    if (ctx.type === 'send') sentContexts.push({ internal: ctx.internal, auxiliary: ctx.auxiliary, cid: ctx.cascadeId });
+  });
+
+  // Main turn populates template anchor
+  await fakeService.sendUserCascadeMessage({ cascadeId: 'cid-main', metadata: { tag: 'main-anchor' }, items: [] });
+  assert.equal(adapter.kit.lastRequestTemplate('cid-main')?.metadata?.tag, 'main-anchor');
+
+  // Side/title auxiliary dispatch must be flagged internal+auxiliary and must NOT overwrite the main template anchor
+  await fakeService.sendUserCascadeMessage({ cascadeId: 'cid-main', agent: 'title', metadata: { tag: 'title-side' }, items: [] });
+  assert.equal(adapter.kit.lastRequestTemplate('cid-main')?.metadata?.tag, 'main-anchor');
+  assert.equal(sentContexts.at(-1).internal, true);
+  assert.equal(sentContexts.at(-1).auxiliary, true);
+
+  // resolveWrapped propagates internal=true while beginInternalRequest is active
+  context.sjc();
+  await adapter.kit.withInternalRequest('cid-main', async () => { context.sjc(); });
+  assert.deepEqual(resolvedInternalFlags, [false, true]);
+
+  adapter.dispose();
+});
