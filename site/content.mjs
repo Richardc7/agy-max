@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.6.0 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.6.0.md` },
+        { label: 'v1.6.1 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.6.1.md#中文` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.6.0',
+          version: 'v1.6.1',
           tag: '最新',
+          title: '配额刷新、插件下载与对话稳定性修复',
+          highlights: [
+            '减少空闲时的账号写入与配额请求；统计插件在 v1.6.0 上也能显示实时 5 小时额度，同时保留周额度。',
+            '插件目录与下载使用核心代理设置，市场不再重新安装已退役的代理插件。',
+            '独立显示 /btw 侧聊和子代理，并改进手机连接中的已完成子代理展示。'
+          ]
+        },
+        {
+          version: 'v1.6.0',
+          tag: '',
           title: '核心彻底插件无关（API 4）、内置手机连接与在线插件市场',
           highlights: [
             '插件接口升至 API 4：核心移除全部外部插件清单、默认设置和界面代码，后续新增或更新插件只需改动 agy-max-plugins；升级重开后已装插件自动切换为 v3.0.0 签名包，旧版核心的 API 2/3 兼容包照常保留。',
@@ -776,7 +786,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.6.0 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.6.0.md#english` },
+        { label: 'Full v1.6.1 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.6.1.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -787,8 +797,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.6.0',
+          version: 'v1.6.1',
           tag: 'Latest',
+          title: 'Quota refresh, plugin downloads, and conversation fixes',
+          highlights: [
+            'Cut idle account writes and quota requests. Telemetry also shows live five-hour quota on v1.6.0 without replacing weekly quota.',
+            'Plugin catalog requests and downloads honor core proxy settings, and the marketplace no longer reinstalls the retired proxy plugin.',
+            'Keep /btw side chats separate from subagents and improve how completed subagents appear in Mobile Link.'
+          ]
+        },
+        {
+          version: 'v1.6.0',
+          tag: '',
           title: 'Plugin-agnostic core (API 4), built-in Mobile Link & online Plugin Marketplace',
           highlights: [
             'Plugin API 4 removes hardcoded plugin catalogs, settings and UI from the core so plugin updates only touch agy-max-plugins; installed plugins auto-upgrade to signed v3.0.0 builds after reopening while API 2/3 builds stay available for older cores.',
