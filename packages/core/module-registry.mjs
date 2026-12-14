@@ -403,6 +403,20 @@ export function createModuleRegistry({
     return changed;
   }
 
+  // A stored copy nobody selected that this core cannot run (e.g. a plugin retired in v1.4) can never load again;
+  // uninstall would have removed it. Only code lives there, its data stays in module_data. Checked once per process.
+  let orphansChecked = false;
+  function pruneOrphans(manifest) {
+    if (orphansChecked) return false;
+    orphansChecked = true;
+    const keep = new Set([...manifest.installed, ...(manifest.pendingLegacy || []), ...Object.keys(manifest.devMounts || {})]);
+    const before = manifest.pendingRemoval.length;
+    for (const id of storedIds()) {
+      if (!keep.has(id) && pluginCompatibilityError(readJsonSafe(join(storedDir(id), 'module.json'), {}), version)) removeOrRecord(id, manifest);
+    }
+    return manifest.pendingRemoval.length !== before;
+  }
+
   function ensureInitialized() {
     if (initializingManifest) return initializingManifest;
     const read = readManifestFile();
@@ -429,6 +443,7 @@ export function createModuleRegistry({
       let dirty = firstRun;
       if (migrateAgyFast(manifest)) dirty = true;
       if (retryPendingRemoval(manifest)) dirty = true;
+      if (pruneOrphans(manifest)) dirty = true;
       if (dirty) saveManifest(manifest);
     }
     initializingManifest = manifest;
@@ -480,9 +495,10 @@ export function createModuleRegistry({
     try { return readdirSync(modulesRoot).filter(id => isValidModuleId(id) && storedDir(id)); } catch { return []; }
   }
 
-  // Every plugin this core can say something about: chosen, carried over, mounted, stored, or listed by a signed catalog.
+  // Every plugin this core can say something about: chosen, carried over, mounted, or listed by a signed catalog.
+  // A stored copy nobody chose (e.g. a plugin retired since v1.4) is left out: it cannot run and no source offers it.
   function knownIds(manifest = ensureInitialized()) {
-    const ids = new Set([...manifest.installed, ...(manifest.pendingLegacy || []), ...Object.keys(manifest.devMounts || {}), ...storedIds()]);
+    const ids = new Set([...manifest.installed, ...(manifest.pendingLegacy || []), ...Object.keys(manifest.devMounts || {})]);
     const catalog = cachedCatalog();
     for (const entry of catalog?.plugins || []) if (isValidModuleId(entry?.id) && catalogEntry(catalog, entry.id)) ids.add(entry.id);
     return [...ids];
