@@ -35,7 +35,7 @@ test('preattachUnwrap releases every paused target and unwraps /main.js before i
         queueMicrotask(async () => {
           await listener({ method: 'Target.attachedToTarget', params: { sessionId: 'S-page', targetInfo: { type: 'page' }, waitingForDebugger: true } });
           await listener({ method: 'Target.attachedToTarget', params: { sessionId: 'S-worker', targetInfo: { type: 'service_worker' }, waitingForDebugger: true } });
-          await listener({ method: 'Fetch.requestPaused', sessionId: 'S-page', params: { requestId: 'r1', request: { url: 'https://127.0.0.1:5123/main.js', method: 'GET' }, responseStatusCode: 200, responseHeaders: [{ name: 'ETag', value: 'x' }] } });
+          await listener({ method: 'Fetch.requestPaused', sessionId: 'S-page', params: { requestId: 'r1', request: { url: 'https://127.0.0.1:5123/main.js?v=2247c7df', method: 'GET' }, responseStatusCode: 200, responseHeaders: [{ name: 'ETag', value: 'x' }] } });
           await listener({ method: 'Fetch.requestPaused', sessionId: 'S-page', params: { requestId: 'r2', request: { url: 'https://cdn.example.com/main.js', method: 'GET' }, responseStatusCode: 200 } });
         });
       }
