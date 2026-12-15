@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import { writeSystemClipboard } from '../lib/native-host.mjs';
-import { parseSessionData, formatConversationMarkdown } from '../lib/session-parser.mjs';
+import { MAX_TRANSCRIPT_BYTES, parseSessionData, formatConversationMarkdown } from '../lib/session-parser.mjs';
 
 
 const varint = value => {
@@ -271,6 +271,22 @@ test('parseSessionData resolves historical trailing SYSTEM_MESSAGE, pre-step fai
       execution: { conversationId: 'fresh-turn', status: 1, terminationReason: 4, notFullyIdle: false }
     });
     assert.equal(s3Idle.turns[0].status, 'complete');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parseSessionData degrades cleanly when transcript.jsonl exceeds MAX_TRANSCRIPT_BYTES', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-huge-tx-'));
+  try {
+    const logs = join(root, 'brain', 'huge-tx', '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    const txPath = join(logs, 'transcript.jsonl');
+    writeFileSync(txPath, '');
+    truncateSync(txPath, MAX_TRANSCRIPT_BYTES + 1);
+    const parsed = parseSessionData('huge-tx', { includeSessions: false, appDataDir: root });
+    assert.equal(parsed._degraded, true);
+    assert.deepEqual(parsed.turns, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
